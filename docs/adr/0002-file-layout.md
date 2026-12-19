@@ -1,6 +1,6 @@
 # ADR 0002: File layout and commit protocol
 
-- **Status:** Proposed (revised twice after review)
+- **Status:** Accepted
 - **Date:** 2026-12-19
 
 ## Context
