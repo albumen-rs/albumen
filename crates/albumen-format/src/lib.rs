@@ -30,8 +30,8 @@ pub use constants::{
 pub use entry::{Entry, NameEncoding, OptionalField};
 pub use error::FormatError;
 pub use file_header::{FileHeader, FILE_HEADER_FLAG_OPTIONAL_INDEX};
-pub use frame::{encode_frame, FrameHeader};
-pub use log::{replay, Replay};
+pub use frame::{encode_frame, encode_frame_header, FrameHeader};
+pub use log::{frame_length, replay, LogWalk, Replay};
 
 /// Identifier of the codec used to encode a block's payload.
 ///

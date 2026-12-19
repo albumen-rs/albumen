@@ -47,18 +47,37 @@ pub fn payload_checksum(payload: &[u8]) -> [u8; PAYLOAD_CHECKSUM_SIZE] {
     *blake3::hash(payload).as_bytes()
 }
 
-/// Builds a complete frame: header, payload, payload checksum.
+/// Builds a frame header: the first 36 bytes of a frame.
+///
+/// A writer that streams a large payload calls this, then writes the payload
+/// and [`payload_checksum`] itself instead of building the whole frame in
+/// memory with [`encode_frame`].
 #[must_use]
-pub fn encode_frame(item_type: u8, flags: u8, offset: u64, payload: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(FRAME_HEADER_SIZE + payload.len() + PAYLOAD_CHECKSUM_SIZE);
+pub fn encode_frame_header(
+    item_type: u8,
+    flags: u8,
+    offset: u64,
+    payload_len: u32,
+) -> [u8; FRAME_HEADER_SIZE] {
+    let mut out = [0u8; FRAME_HEADER_SIZE];
     let header = FrameHeader {
         item_type,
         flags,
         offset,
-        payload_len: u32::try_from(payload.len()).expect("payload length fits in u32"),
+        payload_len,
     };
-    out.extend_from_slice(&header.encode_without_checksum());
-    out.extend_from_slice(&header_checksum(&out));
+    out[..FRAME_LENGTH_FIELD + 4].copy_from_slice(&header.encode_without_checksum());
+    let checksum = header_checksum(&out);
+    out[FRAME_LENGTH_FIELD + 4..].copy_from_slice(&checksum);
+    out
+}
+
+/// Builds a complete frame: header, payload, payload checksum.
+#[must_use]
+pub fn encode_frame(item_type: u8, flags: u8, offset: u64, payload: &[u8]) -> Vec<u8> {
+    let payload_len = u32::try_from(payload.len()).expect("payload length fits in u32");
+    let mut out = Vec::with_capacity(FRAME_HEADER_SIZE + payload.len() + PAYLOAD_CHECKSUM_SIZE);
+    out.extend_from_slice(&encode_frame_header(item_type, flags, offset, payload_len));
     out.extend_from_slice(payload);
     out.extend_from_slice(&payload_checksum(payload));
     out

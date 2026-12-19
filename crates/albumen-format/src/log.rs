@@ -1,10 +1,13 @@
-//! Replaying a pack's log, purely in memory.
+//! Walking a pack's log.
 //!
 //! This is the read procedure of `spec/SPEC.md` section 10, without file I/O
-//! and without the recovery scan. Given the whole of a pack, it returns the
-//! committed entries, the entries of an interrupted commit, and, if the log
-//! is damaged, where the walk stopped. File access, the recovery scan, and
-//! the `--ignore-critical` override belong to `albumen-core`.
+//! and without the recovery scan. Walking returns the committed entries, the
+//! entries of an interrupted commit, and, if the log is damaged, where the
+//! walk stopped. File access, the recovery scan, and the `--ignore-critical`
+//! override belong to `albumen-core`.
+//!
+//! [`replay`] walks a pack held in memory. [`LogWalk`] is the same walk
+//! driven one frame at a time, for a reader that streams from a file.
 
 use std::collections::HashMap;
 
@@ -37,6 +40,10 @@ pub struct Replay {
     /// Where the walk stopped, if the log is damaged before its end. `None`
     /// means the whole file was walked.
     pub damage: Option<FormatError>,
+    /// The file offset just past the last validated commit record frame. 32
+    /// when no commit has been validated. Everything after it is either an
+    /// interrupted commit or damage.
+    pub committed_end: u64,
 }
 
 impl Replay {
@@ -58,6 +65,23 @@ impl Replay {
     }
 }
 
+/// Validates the frame header at `offset` and returns the frame's whole
+/// length: header, payload, and payload checksum.
+///
+/// The caller uses this to know how many bytes to read. It does not check
+/// that the bytes exist: a caller that finds fewer must treat the frame as
+/// truncated.
+///
+/// # Errors
+///
+/// Whatever [`FrameHeader::decode`] and
+/// [`FrameHeader::check_type_and_length`] report.
+pub fn frame_length(bytes: &[u8], offset: u64) -> Result<usize, FormatError> {
+    let frame_header = FrameHeader::decode(bytes, offset)?;
+    frame_header.check_type_and_length()?;
+    Ok(FRAME_HEADER_SIZE + frame_header.payload_len as usize + 32)
+}
+
 /// Replays a pack held in memory.
 ///
 /// # Errors
@@ -67,164 +91,251 @@ impl Replay {
 /// not an error: it is reported in [`Replay::damage`], and everything
 /// committed before it is intact in [`Replay::entries`].
 pub fn replay(bytes: &[u8]) -> Result<Replay, FormatError> {
-    let header = FileHeader::decode(bytes)?;
-    if !header.is_readable() {
-        return Err(FormatError::ReaderAffectingFlags(header.flags));
+    let mut walk = LogWalk::new(bytes)?;
+    let mut pos = FILE_HEADER_SIZE;
+    while pos < bytes.len() {
+        let offset = pos as u64;
+        match walk.step(&bytes[pos..], offset) {
+            Ok(frame_len) => pos += frame_len,
+            Err(err) => return Ok(walk.finish_damaged(err)),
+        }
     }
-
-    let mut result = Replay {
-        header,
-        entries: Vec::new(),
-        commits: 0,
-        sealed: false,
-        pending: Vec::new(),
-        damage: None,
-    };
-    let mut commit_hasher = Hasher::new();
-    let mut pending: Vec<(u64, Entry)> = Vec::new();
-    let mut pending_bytes = 0usize;
-    let mut block_codecs: HashMap<u64, crate::CodecId> = HashMap::new();
-
-    let mut pos = u64::try_from(FILE_HEADER_SIZE).expect("fits");
-    let len = bytes.len();
-
-    while pos < len as u64 {
-        let start = pos as usize;
-
-        let failure = walk_one(
-            &bytes[start..],
-            pos,
-            &mut result,
-            &mut commit_hasher,
-            &mut pending,
-            &mut pending_bytes,
-            &mut block_codecs,
-        );
-        let advanced = match failure {
-            Ok(frame_len) => frame_len,
-            Err(err) => {
-                result.damage = Some(err);
-                break;
-            }
-        };
-        pos += advanced;
-    }
-
-    result.pending = pending.into_iter().map(|(_, entry)| entry).collect();
-    Ok(result)
+    Ok(walk.finish())
 }
 
-/// Validates the frame at `offset`, feeds it to the state, and returns its
-/// length so the caller can step to the next frame.
-#[allow(clippy::too_many_arguments)]
-fn walk_one(
-    bytes: &[u8],
-    offset: u64,
-    result: &mut Replay,
-    commit_hasher: &mut Hasher,
-    pending: &mut Vec<(u64, Entry)>,
-    pending_bytes: &mut usize,
-    block_codecs: &mut HashMap<u64, crate::CodecId>,
-) -> Result<u64, FormatError> {
-    if result.sealed {
-        return Err(FormatError::FramesAfterSeal { offset });
-    }
-    if bytes.len() < FRAME_HEADER_SIZE {
-        return Err(FormatError::TruncatedFrame {
-            offset,
-            needed: FRAME_HEADER_SIZE as u64,
-            available: bytes.len() as u64,
-        });
+/// The state of walking a pack's log, one frame at a time.
+///
+/// [`replay`] is a loop over this. A reader that cannot hold a whole pack in
+/// memory drives it directly: validate a frame header with [`frame_length`],
+/// read exactly that many bytes, and hand them to [`LogWalk::step`].
+pub struct LogWalk {
+    header: FileHeader,
+    entries: Vec<Entry>,
+    commits: u64,
+    sealed: bool,
+    committed_end: u64,
+    pending: Vec<(u64, Entry)>,
+    pending_bytes: usize,
+    block_codecs: HashMap<u64, crate::CodecId>,
+    commit_hasher: Hasher,
+}
+
+impl LogWalk {
+    /// Starts a walk from a pack's first 32 bytes.
+    ///
+    /// # Errors
+    ///
+    /// For the file header, as [`replay`] does.
+    pub fn new(bytes: &[u8]) -> Result<Self, FormatError> {
+        let header = FileHeader::decode(bytes)?;
+        if !header.is_readable() {
+            return Err(FormatError::ReaderAffectingFlags(header.flags));
+        }
+        Ok(Self {
+            header,
+            entries: Vec::new(),
+            commits: 0,
+            sealed: false,
+            committed_end: FILE_HEADER_SIZE as u64,
+            pending: Vec::new(),
+            pending_bytes: 0,
+            block_codecs: HashMap::new(),
+            commit_hasher: Hasher::new(),
+        })
     }
 
-    // Order matters: nothing is read or allocated on the strength of a
-    // number until the header that holds it has been validated.
-    let frame_header = FrameHeader::decode(bytes, offset)?;
-    frame_header.check_type_and_length()?;
-
-    let payload_len = frame_header.payload_len as usize;
-    let frame_len = FRAME_HEADER_SIZE + payload_len + 32;
-    if bytes.len() < frame_len {
-        return Err(FormatError::TruncatedFrame {
-            offset,
-            needed: frame_len as u64,
-            available: bytes.len() as u64,
-        });
-    }
-    let frame = &bytes[..frame_len];
-    let payload = &frame[FRAME_HEADER_SIZE..FRAME_HEADER_SIZE + payload_len];
-    let checksum: [u8; 32] = frame[FRAME_HEADER_SIZE + payload_len..]
-        .try_into()
-        .expect("32 bytes");
-    if checksum != payload_checksum(payload) {
-        return Err(FormatError::BadPayloadChecksum { offset });
+    /// The pack's file header.
+    #[must_use]
+    pub const fn header(&self) -> FileHeader {
+        self.header
     }
 
-    match classify(frame_header.item_type) {
-        TypeClass::Known(ItemType::Block) => {
-            let block = Block::decode(payload).map_err(|err| FormatError::InvalidBlock {
+    /// How many commits have been validated so far.
+    #[must_use]
+    pub const fn commits(&self) -> u64 {
+        self.commits
+    }
+
+    /// The file offset just past the last validated commit record frame.
+    #[must_use]
+    pub const fn committed_end(&self) -> u64 {
+        self.committed_end
+    }
+
+    /// Validates the frame at `offset`, feeds it to the state, and returns
+    /// its length so the caller can step to the next frame.
+    ///
+    /// `bytes` must start at `offset` and may hold more than this frame. It
+    /// may hold less than the frame: that is reported as a truncated frame,
+    /// which is how a caller signals the end of the file.
+    ///
+    /// # Errors
+    ///
+    /// Whatever is wrong with the frame. The walk must stop at the first
+    /// error; everything committed before it is kept.
+    pub fn step(&mut self, bytes: &[u8], offset: u64) -> Result<usize, FormatError> {
+        if self.sealed {
+            return Err(FormatError::FramesAfterSeal { offset });
+        }
+        if bytes.len() < FRAME_HEADER_SIZE {
+            return Err(FormatError::TruncatedFrame {
                 offset,
-                reason: match err {
-                    FormatError::UnknownCodec(_) => "codec ID is not in the registry",
-                    FormatError::CodecParamsTooLong(_) => "codec params are longer than 255 bytes",
-                    _ => "payload is shorter than the codec ID and params length",
-                },
-            })?;
-            block_codecs.insert(offset, block.codec);
+                needed: FRAME_HEADER_SIZE as u64,
+                available: bytes.len() as u64,
+            });
         }
-        TypeClass::Known(ItemType::Entry) => {
-            let entry = Entry::decode_at(payload, offset)?;
-            match block_codecs.get(&entry.block_offset) {
-                Some(codec) if *codec == entry.codec => {}
-                Some(_) => {
-                    return Err(FormatError::InvalidEntry {
-                        offset,
-                        reason: "codec differs from its block's",
-                    });
+
+        // Order matters: nothing is read or allocated on the strength of a
+        // number until the header that holds it has been validated.
+        let frame_len = frame_length(bytes, offset)?;
+        if bytes.len() < frame_len {
+            return Err(FormatError::TruncatedFrame {
+                offset,
+                needed: frame_len as u64,
+                available: bytes.len() as u64,
+            });
+        }
+        let frame = &bytes[..frame_len];
+        let payload_len = frame_len - FRAME_HEADER_SIZE - 32;
+        let payload = &frame[FRAME_HEADER_SIZE..FRAME_HEADER_SIZE + payload_len];
+        let checksum: [u8; 32] = frame[FRAME_HEADER_SIZE + payload_len..]
+            .try_into()
+            .expect("32 bytes");
+        if checksum != payload_checksum(payload) {
+            return Err(FormatError::BadPayloadChecksum { offset });
+        }
+        let item_type = frame[4];
+
+        self.ingest(item_type, offset, frame_len, payload)?;
+        self.feed(item_type, frame);
+        Ok(frame_len)
+    }
+
+    /// Feeds one validated frame to the walk's state, without the frame's
+    /// checksum handling.
+    ///
+    /// [`Self::step`] calls this for you. Call it directly only when reading
+    /// a frame's bytes in pieces: validate the header, stream the payload
+    /// and its checksum and compare it, then call this and [`Self::feed`].
+    ///
+    /// For a block, `payload` needs to hold only the codec ID, the params
+    /// length, and the params: at most 257 bytes. Its data is never looked
+    /// at here.
+    ///
+    /// # Errors
+    ///
+    /// Whatever is wrong with the frame's contents.
+    pub fn ingest(
+        &mut self,
+        item_type: u8,
+        offset: u64,
+        frame_len: usize,
+        payload: &[u8],
+    ) -> Result<(), FormatError> {
+        match classify(item_type) {
+            TypeClass::Known(ItemType::Block) => {
+                let block = Block::decode(payload).map_err(|err| FormatError::InvalidBlock {
+                    offset,
+                    reason: match err {
+                        FormatError::UnknownCodec(_) => "codec ID is not in the registry",
+                        FormatError::CodecParamsTooLong(_) => {
+                            "codec params are longer than 255 bytes"
+                        }
+                        _ => "payload is shorter than the codec ID and params length",
+                    },
+                })?;
+                self.block_codecs.insert(offset, block.codec);
+            }
+            TypeClass::Known(ItemType::Entry) => {
+                let entry = Entry::decode_at(payload, offset)?;
+                match self.block_codecs.get(&entry.block_offset) {
+                    Some(codec) if *codec == entry.codec => {}
+                    Some(_) => {
+                        return Err(FormatError::InvalidEntry {
+                            offset,
+                            reason: "codec differs from its block's",
+                        });
+                    }
+                    None => {
+                        return Err(FormatError::InvalidEntry {
+                            offset,
+                            reason: "block offset does not name a block written before it",
+                        });
+                    }
                 }
-                None => {
-                    return Err(FormatError::InvalidEntry {
-                        offset,
-                        reason: "block offset does not name a block written before it",
-                    });
+                self.pending_bytes += payload.len();
+                if self.pending_bytes > MAX_PENDING_ENTRIES_BYTES {
+                    return Err(FormatError::PendingLimit { offset });
+                }
+                self.pending.push((offset, entry));
+            }
+            TypeClass::Known(ItemType::CommitRecord) => {
+                let record = CommitRecord::decode_at(payload, offset)?;
+                check_commit(
+                    &record,
+                    &self.pending,
+                    &self.commit_hasher,
+                    self.commits + 1,
+                    offset,
+                )?;
+                self.commits += 1;
+                self.sealed = record.flags & COMMIT_FLAG_SEALED != 0;
+                self.entries
+                    .extend(self.pending.drain(..).map(|(_, entry)| entry));
+                self.pending_bytes = 0;
+                self.committed_end = offset + frame_len as u64;
+                if self.entries.len() > MAX_COMMITTED_ENTRIES {
+                    return Err(FormatError::TooManyEntries);
                 }
             }
-            *pending_bytes += payload_len;
-            if *pending_bytes > MAX_PENDING_ENTRIES_BYTES {
-                return Err(FormatError::PendingLimit { offset });
-            }
-            pending.push((offset, entry));
-        }
-        TypeClass::Known(ItemType::CommitRecord) => {
-            let record = CommitRecord::decode_at(payload, offset)?;
-            check_commit(&record, pending, commit_hasher, result.commits + 1, offset)?;
-            result.commits += 1;
-            result.sealed = record.flags & COMMIT_FLAG_SEALED != 0;
-            result
-                .entries
-                .extend(pending.drain(..).map(|(_, entry)| entry));
-            *pending_bytes = 0;
-            if result.entries.len() > MAX_COMMITTED_ENTRIES {
-                return Err(FormatError::TooManyEntries);
+            TypeClass::Ancillary => {}
+            TypeClass::Critical | TypeClass::Invalid => {
+                unreachable!("check_type_and_length rejects critical and invalid types")
             }
         }
-        TypeClass::Ancillary => {}
-        TypeClass::Critical | TypeClass::Invalid => {
-            unreachable!("check_type_and_length rejects critical and invalid types")
+        Ok(())
+    }
+
+    /// Feeds a frame's bytes to the commit checksum.
+    ///
+    /// May be called more than once for one frame, with its pieces in order.
+    /// Every walked frame is fed, skipped frames included, so a reader that
+    /// knows a type and one that does not agree. A commit record's own frame
+    /// is never part of it: its checksum covers only what precedes it, and
+    /// feeding one starts the next commit's checksum instead.
+    pub fn feed(&mut self, item_type: u8, bytes: &[u8]) {
+        if item_type == ItemType::CommitRecord.to_u8() {
+            self.commit_hasher = Hasher::new();
+        } else {
+            self.commit_hasher.update(bytes);
         }
     }
 
-    // Every walked frame feeds the commit checksum, skipped frames included,
-    // so a reader that knows a type and one that does not agree. A commit
-    // record's own frame is never part of it: its checksum covers only what
-    // precedes it. Validating the record starts the next commit's checksum.
-    if frame_header.item_type == ItemType::CommitRecord.to_u8() {
-        *commit_hasher = Hasher::new();
-    } else {
-        commit_hasher.update(frame);
+    /// Ends the walk at the end of the file. Entries of a commit that was
+    /// never committed are reported as pending.
+    #[must_use]
+    pub fn finish(self) -> Replay {
+        self.finish_with(None)
     }
 
-    Ok(frame_len as u64)
+    /// Ends the walk at `err`, the first damaged frame. Everything committed
+    /// before it is kept.
+    #[must_use]
+    pub fn finish_damaged(self, err: FormatError) -> Replay {
+        self.finish_with(Some(err))
+    }
+
+    fn finish_with(mut self, damage: Option<FormatError>) -> Replay {
+        Replay {
+            header: self.header,
+            pending: self.pending.drain(..).map(|(_, entry)| entry).collect(),
+            entries: self.entries,
+            commits: self.commits,
+            sealed: self.sealed,
+            committed_end: self.committed_end,
+            damage,
+        }
+    }
 }
 
 /// Checks a commit record against the frames it claims to commit.
