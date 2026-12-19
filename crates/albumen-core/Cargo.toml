@@ -1,0 +1,15 @@
+[package]
+name = "albumen-core"
+description = "Albumen archive operations: ingest, dedupe, verify, recover. Stubs."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+albumen-format.workspace = true
+blake3.workspace = true
+thiserror.workspace = true

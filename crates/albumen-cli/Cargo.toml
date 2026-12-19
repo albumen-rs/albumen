@@ -1,0 +1,19 @@
+[package]
+name = "albumen-cli"
+description = "Command-line interface for the Albumen .mva photo archive format."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[[bin]]
+name = "albumen"
+path = "src/main.rs"
+
+[dependencies]
+albumen-core.workspace = true
+albumen-format.workspace = true
+clap.workspace = true
