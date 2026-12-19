@@ -148,9 +148,19 @@ checksum and a matching offset skips the frame by its length. A reader that
 meets an **unknown critical** type, or type 0x00, **refuses the pack**. This
 is the same rule as for header flags: anything that changes how the pack must
 be read stops the reader, anything that merely adds information is skipped.
-A skipped critical frame would be worse than an error, because a future
+Skipping a critical frame would be worse than an error, because a future
 "supersedes" or "deleted" record could leave stale entries looking live. A
 writer must refuse to append after an unknown type of either kind.
+
+**Refusing by default must not trap the user's photos.** A pack written by a
+newer tool may contain critical types this tool has never heard of, and the
+user still needs their originals out of it. So the refusal has one deliberate
+override: a recovery command run with an explicit flag (working name
+`albumen recover --ignore-critical`). It skips unknown critical frames and
+extracts every original it can, and it warns that deleted or superseded
+entries may reappear, because that is exactly what skipping those frames
+risks. The override is never the default, is never available to a writer, and
+its output is marked as recovered.
 
 Field-level caps, checked while parsing: names 4096 bytes (which also bounds
 the number of path components, so nesting depth needs no separate cap), codec
@@ -163,9 +173,22 @@ Limits on what a reader holds in memory:
 | Pending entry payloads, per commit | 1 MiB   | The walk treats it as damage     |
 | Committed entries, per pack     | 65,536     | The reader refuses the pack       |
 
-Both are far above a real pack (about 130 entries of a few hundred bytes) and
-exist so that a hostile or damaged file cannot exhaust memory. Block payloads
-are never held pending: a block frame is checked and skipped by its length.
+The first exists so that a hostile or damaged file cannot exhaust memory. The
+second is a limit the writer keeps, not an error a user ever meets: with
+dedupe, duplicate entries add no block bytes, so a library of tiny sidecars
+(a few KB each) can reach it long before a pack is full. The writer therefore
+**rolls over to a new pack** when the next commit would cross the cap, and
+reports the pack it closed. Block payloads are never held pending: a block
+frame is checked and skipped by its length.
+
+**Pack size is a target, not a cap.** 64–256 MB (ADR 0001) is what a pack
+aims at, and no frame limit enforces it. The writer never splits an original,
+so:
+
+- When the current pack has reached the target, the writer starts a new pack
+  for the next original.
+- An original larger than the target, such as a 300 MB RAW, gets a pack of
+  its own.
 
 ### Block (type 1)
 
@@ -178,12 +201,24 @@ are never held pending: a block frame is checked and skipped by its length.
 Decoding the payload with the named codec must reproduce the original bytes,
 whose BLAKE3 hash is in the entry.
 
-**One block frame holds one whole original.** Nothing is chunked. A frame's
-length is a `u32`, so an original whose encoded size is 4 GiB or more cannot
-be stored, and `pack` refuses it with a clear error before writing anything.
-A photo is a few MB and a Live Photo video is at most a few hundred MB, so
-this is not met today. If long video ever needs it, chunking is a new frame
-type and an optional field on the entry, and neither breaks this layout.
+**One block frame holds one whole original.** Nothing is chunked in this
+version.
+
+The limit is exact and testable. The payload length is a `u32`, so a block
+payload is at most 2³² − 1 bytes, and the payload is the codec ID, the codec
+params, and the encoded bytes together. The original's own size does not
+matter: a larger original whose encoding is smaller fits.
+
+`pack` does not abort on a file that cannot be stored. It skips the file,
+says so with its name and size, and lists it in the report; the run continues
+with the next file. One oversized file must not stop an import of 100,000
+photos.
+
+No space is reserved for chunking, and none is needed. If long video ever
+needs it, a chunked original is a new **critical** type (from the registered
+range above) whose payload lists several block frames, and old readers refuse
+it cleanly instead of showing a partial file. That is what the
+must-understand bit is for.
 
 ### Entry (type 2)
 
@@ -299,8 +334,9 @@ applied.
    - Check the header checksum and that the stored offset equals the frame's
      actual position. Then check the type and the length cap. Only then read
      the payload and check its checksum.
-   - Skip unknown ancillary frames. Refuse the pack on an unknown critical
-     type.
+   - Skip unknown ancillary frames. Stop and refuse the pack on an unknown
+     critical type, unless the reader is the recovery override above, which
+     skips it and carries on.
    - Collect entry frames into a **pending** list, within the limit above.
    - Feed every byte walked since the last commit record into the running
      commit checksum.
@@ -395,7 +431,10 @@ rewritten to describe the log.
   not placed by this ADR.
 - **Recovery cannot prove a scanned frame was committed** (known limitation
   above).
-- **Originals of 4 GiB or more are refused.** Not chunked (see *Block*).
+- **A block payload of 4 GiB or more cannot be stored.** The file is skipped
+  and reported, not chunked (see *Block*).
+- **Packs can exceed the target size** by one original, or hold one large
+  original alone (see the limits above).
 
 ## User data is not rebuildable
 
@@ -466,8 +505,13 @@ tags, and captions.
    types are skipped; unknown critical types refuse the pack.
 8. **The commit record carries a checksum over every byte since the previous
    commit record.**
-9. **One block frame holds one whole original.** Originals of 4 GiB or more
-   are refused until chunking is designed, if it ever is.
+9. **One block frame holds one whole original.** A block payload over 2³² − 1
+   bytes is skipped and reported, not chunked. Chunking, if ever needed, is a
+   new critical type; nothing is reserved for it.
+10. **Refusing an unknown critical type has a deliberate override** for
+    recovery, off by default and never available to a writer.
+11. **Pack size is a target.** The writer rolls over at the target and at the
+    entry cap, and gives an oversized original a pack of its own.
 
 ## Still open
 
