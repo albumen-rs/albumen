@@ -12,8 +12,8 @@ and the in-memory replay are implemented in `crates/albumen-format`; the
 two-barrier writer and a streaming reader are implemented in
 `crates/albumen-core`. The readers are tested against truncation at every
 byte and every bit flip. Not implemented yet: the recovery scan, the
-`--ignore-critical` override, and `F_FULLFSYNC` on macOS (the writer uses
-plain `fsync` there).
+`--ignore-critical` override, and showing the reduced-durability warning in
+the CLI and the report (the writer already records it).
 
 Where this document and an ADR disagree, this document wins for the bytes and
 the ADR explains why. Words in **bold** such as **must** and **must not**
@@ -172,8 +172,9 @@ read** stops the reader. A feature that merely adds information is safe to
 read and unsafe to extend.
 
 When a writer first creates a pack it flushes the file and then flushes the
-containing directory, so that the file's name cannot be lost on its own. On
-Windows a directory cannot be flushed; the writer does nothing there.
+containing directory, so that the file's name is durable along with its
+contents. On Windows a directory cannot be flushed: the writer does nothing
+there, and the name's durability is best-effort. See "What a flush must be".
 
 ### Pack size and entry count
 
@@ -220,11 +221,38 @@ the commit could never be validated.
 
 What a flush **must** be, per platform:
 
-| Operating system | Call                                                                     |
-| ---------------- | ------------------------------------------------------------------------ |
-| Linux             | `fsync` on the file, and `fsync` on the containing directory after creating or renaming a file |
-| macOS             | `F_FULLFSYNC`. Plain `fsync` only empties a drive's write cache when the drive chooses to. |
-| Windows           | `FlushFileBuffers`                                                       |
+| Operating system | File                          | Directory of a new or renamed file                 |
+| ---------------- | ----------------------------- | -------------------------------------------------- |
+| Linux             | `fsync`                       | `fsync`                                            |
+| macOS             | `F_FULLFSYNC`, else `fsync`   | The same, with the same fallback                   |
+| Windows           | `FlushFileBuffers`            | Nothing. Best-effort, see below                    |
+
+On macOS, plain `fsync` only empties a drive's write cache when the drive
+chooses to, so `F_FULLFSYNC` is required. Rust's `File::sync_all` issues it
+on Apple targets.
+
+**Flushing a directory.** After creating or renaming a pack, a writer
+**must** flush its containing directory, so that the new file's name is
+durable along with its contents. Windows offers no way to flush a directory,
+so there a writer does nothing, and the durability of a new pack's name is
+**best-effort**: the operating system's own journaling usually keeps it, but
+the format makes no promise. A failure to flush a directory on a platform
+that can is an error.
+
+#### When the volume refuses the full flush
+
+Some volumes reject `F_FULLFSYNC`, typically exFAT and FAT USB drives and
+network shares, which is where many photo archives live. The standard
+library returns that error and does not fall back. This is the policy:
+
+1. A writer on macOS that gets an error from the full flush **must** fall
+   back to a plain `fsync`, and continue the commit.
+2. The fallback **must not be silent.** The writer records that this pack's
+   commits are less durable than the format promises, and why. Every tool
+   that writes or reports on the pack **must** show the user a warning that
+   says so: *reduced durability on this volume*. A commit is then only as
+   durable as plain `fsync` makes it, and the user is told.
+3. If the plain `fsync` also fails, the commit **must** fail.
 
 Some drives and USB bridges acknowledge these calls without persisting. No
 software can detect that. It is a limit of the format, not something the

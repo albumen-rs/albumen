@@ -59,9 +59,11 @@ truncation at every byte and every single bit flip. The `Stored` and `Zstd`
 codecs and `albumen version` work. The recovery scan, and every subcommand
 other than `version`, are not implemented yet.
 
-**Known weakness:** on macOS the writer flushes with plain `fsync`, which is
-weaker than the `F_FULLFSYNC` the specification requires. Until that is
-decided, a commit on macOS is less durable than on Linux and Windows.
+**Durability caveat:** on some volumes, typically exFAT and FAT USB drives
+and network shares, macOS refuses the full flush and Albumen falls back to a
+plain `fsync`. The writer records that and the tools must warn about it:
+*reduced durability on this volume*. On Windows a new pack's name is durable
+only on a best-effort basis, because Windows cannot flush a directory.
 
 ## Build
 
