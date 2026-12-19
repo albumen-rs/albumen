@@ -1,6 +1,6 @@
 # ADR 0002: File layout and commit protocol
 
-- **Status:** Proposed (revised after review)
+- **Status:** Proposed (revised twice after review)
 - **Date:** 2026-12-19
 
 ## Context
@@ -99,19 +99,24 @@ file system journal there and does nothing.)
 | Offset | Size  | Field                                            |
 | ------ | ----- | ------------------------------------------------ |
 | 0      | 4     | frame magic `MVL\x1a`                            |
-| 4      | 1     | type                                             |
+| 4      | 1     | type, see below                                  |
 | 5      | 1     | flags, all zero unless defined                   |
 | 6      | 2     | zero                                             |
-| 8      | 4     | payload length (u32)                             |
-| 12     | 16    | header checksum: BLAKE3 of bytes 0–12, truncated to 128 bits |
-| 28     | len   | payload                                          |
-| 28+len | 32    | payload checksum: BLAKE3 of the payload         |
+| 8      | 8     | frame offset (u64): the absolute file offset of this frame's first byte |
+| 16     | 4     | payload length (u32)                             |
+| 20     | 16    | header checksum: BLAKE3 of bytes 0–20, truncated to 128 bits |
+| 36     | len   | payload                                          |
+| 36+len | 32    | payload checksum: BLAKE3 of the payload         |
 
-A frame is 60 bytes plus its payload. Properties:
+A frame is 68 bytes plus its payload. Properties:
 
 - **The length is inside the checksummed header.** A corrupted length fails
   the header checksum, so a reader never jumps to a wrong offset on the
   strength of a bad number.
+- **The frame's own position is inside the checksummed header too.** A frame
+  is valid only where its stored offset equals the offset it was read at. A
+  frame found anywhere else, including inside the payload of another frame,
+  is rejected. This is what makes recovery trustworthy (below).
 - **The header checksum is checked before anything else is read.** Only then
   is the payload read, and only up to the type's maximum (below).
 - **The payload checksum is at a known position** (header + length), so it
@@ -119,24 +124,48 @@ A frame is 60 bytes plus its payload. Properties:
 - **Every length is capped, per type, and the cap is applied before
   allocating or seeking.** A length above the cap makes the frame invalid.
 
-Types:
+#### Types
 
-| Type | Item          | Payload maximum | Meaning                                     |
-| ---- | ------------- | --------------- | ------------------------------------------- |
-| 1    | Block         | 4 GiB − 1       | One original, encoded by a codec            |
-| 2    | Entry         | 8 KiB           | Describes one original and points at a block |
-| 3    | Commit record | 64 bytes        | Ends a commit                               |
-| 4–63 | Reserved      |                 | Future registered types                     |
-| 64–191 | Experimental |                 | Private use; never written by official tools |
-| 192–255 | Invalid     |                 | Always rejected                             |
+The high bit of the type byte (0x80) means **must understand**, as in PNG's
+critical and ancillary chunks. Everything below that bit identifies the type.
 
-A reader that meets a **reserved or experimental** type with a valid header
-and checksum skips the frame by its length. A reader that meets an **invalid**
-type treats the frame as damaged. This is what lets new item types be added
-without invalidating old readers.
+| Types         | Meaning                                              |
+| ------------- | ---------------------------------------------------- |
+| 0x00          | Invalid. Always rejected                             |
+| 0x81          | Block                                                |
+| 0x82          | Entry                                                |
+| 0x83          | Commit record                                        |
+| 0x01–0x3F     | Registered ancillary types, reserved                 |
+| 0x84–0xBF     | Registered critical types, reserved                  |
+| 0x40–0x7F     | Experimental ancillary. Private use; never written by official tools |
+| 0xC0–0xFF     | Experimental critical. Private use; never written by official tools |
 
-Field-level caps, checked while parsing: names 4096 bytes, codec params 255
-bytes, optional fields 1024 bytes each.
+Payload maximums: block 4 GiB − 1 (one whole original, encoded by a codec),
+entry 8 KiB, commit record exactly 64 bytes.
+
+A reader that meets an **unknown ancillary** type with a valid header
+checksum and a matching offset skips the frame by its length. A reader that
+meets an **unknown critical** type, or type 0x00, **refuses the pack**. This
+is the same rule as for header flags: anything that changes how the pack must
+be read stops the reader, anything that merely adds information is skipped.
+A skipped critical frame would be worse than an error, because a future
+"supersedes" or "deleted" record could leave stale entries looking live. A
+writer must refuse to append after an unknown type of either kind.
+
+Field-level caps, checked while parsing: names 4096 bytes (which also bounds
+the number of path components, so nesting depth needs no separate cap), codec
+params 255 bytes, optional fields 1024 bytes each.
+
+Limits on what a reader holds in memory:
+
+| What                            | Limit      | When exceeded                    |
+| ------------------------------- | ---------- | -------------------------------- |
+| Pending entry payloads, per commit | 1 MiB   | The walk treats it as damage     |
+| Committed entries, per pack     | 65,536     | The reader refuses the pack       |
+
+Both are far above a real pack (about 130 entries of a few hundred bytes) and
+exist so that a hostile or damaged file cannot exhaust memory. Block payloads
+are never held pending: a block frame is checked and skipped by its length.
 
 ### Block (type 1)
 
@@ -148,6 +177,13 @@ bytes, optional fields 1024 bytes each.
 
 Decoding the payload with the named codec must reproduce the original bytes,
 whose BLAKE3 hash is in the entry.
+
+**One block frame holds one whole original.** Nothing is chunked. A frame's
+length is a `u32`, so an original whose encoded size is 4 GiB or more cannot
+be stored, and `pack` refuses it with a clear error before writing anything.
+A photo is a few MB and a Live Photo video is at most a few hundred MB, so
+this is not met today. If long video ever needs it, chunking is a new frame
+type and an optional field on the entry, and neither breaks this layout.
 
 ### Entry (type 2)
 
@@ -205,17 +241,42 @@ hash.
 | 8    | first entry offset | Start of the first entry frame of this commit |
 | 4    | entry count      | Entries in this commit |
 | 2    | flags            | Bit 0: the pack is **sealed**. No writer may append to a sealed pack. |
-| 42   | zero             |
+| 32   | commit checksum  | See below                                       |
+| 10   | zero             |
+
+The **commit checksum** is the BLAKE3 of every byte from the end of the
+previous commit record frame (offset 32 for the first commit) up to the start
+of this commit record frame. It covers whole frames, header, payload, and
+payload checksum, so the commit record attests every block and entry it
+commits, in order. A reader that has walked the same bytes computes the same
+value. This is what detects a frame that is replaced by a different valid
+frame of the same size, which per-frame checksums and the offset check alone
+cannot see. The frame count is not stored: it follows from the same bytes.
 
 ### Writing a commit (two barriers)
 
 1. Append the block frames.
 2. Append the entry frames.
-3. **Flush** (fsync) the file.
+3. **Flush** the file.
 4. Append the commit record frame.
-5. **Flush** (fsync) the file.
+5. **Flush** the file.
 
 The commit is durable only once step 5 returns.
+
+**What a flush must be, per operating system.** The two-barrier guarantee is
+only as strong as these calls:
+
+| Operating system | Call |
+| ---------------- | ---- |
+| Linux             | `fsync` on the file, and `fsync` on the containing directory after creating or renaming a file |
+| macOS             | `F_FULLFSYNC` (plain `fsync` only empties the drive's write cache when the drive chooses to) |
+| Windows           | `FlushFileBuffers` |
+
+The implementation must confirm which call Rust's `File::sync_all` issues on
+each platform and use the raw call where std's choice is weaker, and a test
+on each platform must show that an interrupted commit leaves a clean prefix.
+Some drives and USB bridges acknowledge these calls without persisting. No
+software can detect that, and it is stated as a limit, not fixed here.
 
 One flush is not enough. Disks and operating system caches do not promise to
 persist bytes in the order they were written. With a single flush after the
@@ -232,13 +293,21 @@ applied.
 
 1. Read the file header. Refuse on bad magic or a reader-affecting flag.
    Open read-only if a reader-safe flag is set.
-2. From offset 32, read frames one after another:
-   - Check the header checksum. Then check the type and the length cap.
-     Only then read the payload and check its checksum.
-   - Collect entry frames into a **pending** list.
-   - On a commit record: check its sequence, offset, and count against the
-     pending entries. If they agree, move the pending entries to **committed**
-     and continue. If they disagree, the log is damaged from here on.
+2. From offset 32, walk frames one after another, frame to frame. After each
+   accepted frame the next one starts at its end, by its length. Nothing is
+   searched for:
+   - Check the header checksum and that the stored offset equals the frame's
+     actual position. Then check the type and the length cap. Only then read
+     the payload and check its checksum.
+   - Skip unknown ancillary frames. Refuse the pack on an unknown critical
+     type.
+   - Collect entry frames into a **pending** list, within the limit above.
+   - Feed every byte walked since the last commit record into the running
+     commit checksum.
+   - On a commit record: check its sequence, offset, count, and commit
+     checksum against the pending entries and the running hash. If they
+     agree, move the pending entries to **committed** and continue. If they
+     disagree, the log is damaged from here on.
 3. At the end of the file: the committed entries are the pack's contents.
    Pending entries left over are from an interrupted commit. They are
    reported and ignored, together with any blocks only they reference.
@@ -250,22 +319,35 @@ applied.
 Recovery is used only when the sequential walk fails before the end of the
 file. Its goal is to find intact blocks after the point of damage.
 
-1. Scan forward from the damaged frame's start for the frame magic.
-2. At each hit, validate the frame completely: header checksum, type,
-   length cap, payload checksum, and that the whole frame lies inside the
-   file.
-3. Require corroboration. A frame found by scanning is accepted only if the
-   frame that follows it, at the position its length implies, also validates.
-   Random bytes rarely produce two valid frames in a row.
-4. Resume the sequential walk from an accepted frame.
+1. Scan forward from the damaged frame's start for the frame magic. The scan
+   is streaming and allocates nothing.
+2. At each hit, validate the frame completely: header checksum, stored offset
+   equal to the actual position, type, length cap, payload checksum, and that
+   the whole frame lies inside the file.
+3. Resume the sequential walk from an accepted frame. If it fails again,
+   resume scanning from the frame that failed.
 
-**Known limitation.** A `.mva` file stored inside a pack (codec `Stored`)
-contains valid frames in its payload. A scan that starts inside such a
-payload would find frames that pass every check. Recovery therefore reports
-frames found by scanning as *recovered, provenance unverified*, separately
-from the committed entries, and lists their original BLAKE3 hashes. It never
-merges them silently into the pack's contents. The fix for exact position
-checking in a pointer-free format is not known and is left open.
+The offset check is what makes this safe. A `.mva` file stored inside a pack
+(codec `Stored`) contains valid frames in its payload, and a scan that starts
+inside such a payload will find their magic. But every one of them stores its
+offset **inside the nested file**, which is never the offset it is read at,
+because the nested file begins after a frame header of at least 37 bytes. Each one
+fails the header checksum at its actual position. The same check rejects a
+frame copied from another place in the same pack. No second rule, such as
+requiring two valid frames in a row, is needed: random bytes would have to
+produce a header checksum that also encodes the exact position.
+
+**Known limitation.** A frame found by scanning is at its true position and
+is intact, but nothing proves it was committed: an entry from an interrupted
+commit looks exactly like a committed one once the commit records before and
+after it are lost. Recovery therefore reports frames found by scanning as
+*recovered, commit unverified*, separately from the committed entries, and
+lists their original BLAKE3 hashes. It never merges them silently into the
+pack's contents.
+
+A file with bytes missing from its front is not recovered. Its header magic
+is gone, so it does not open, and every stored offset would be wrong by the
+same amount. Truncation happens at the end of a file, not the start.
 
 ## Alternatives considered
 
@@ -308,9 +390,12 @@ rewritten to describe the log.
   never committed). Bounded by pack size; there is no compaction. TODO:
   decide whether a repack tool is needed.
 - **No entry can be revised.** Entry records are immutable and none
-  supersedes another. Thumbnails and user data are not placed by this ADR.
-- **Recovery cannot prove where a scanned frame came from** (known limitation
+  supersedes another. If that changes, the record is a critical type, so old
+  readers refuse rather than show stale entries. Thumbnails and user data are
+  not placed by this ADR.
+- **Recovery cannot prove a scanned frame was committed** (known limitation
   above).
+- **Originals of 4 GiB or more are refused.** Not chunked (see *Block*).
 
 ## User data is not rebuildable
 
@@ -332,7 +417,8 @@ decoding 300 GB at Lepton speeds takes a few tens of minutes, and it happens
 only then.
 
 TODO: journal user data durably, either as records in the pack or in a
-sidecar. Frame type 4 is reserved for it so that it can be added without a
+sidecar. It gets its own registered type, critical or ancillary as its meaning
+requires, so that it can be added without a
 format change. Until then, losing the SQLite file loses albums, favorites,
 tags, and captions.
 
@@ -348,6 +434,15 @@ tags, and captions.
 - `albumen-core` needs a log reader with pending/committed handling, a
   two-barrier writer, and the recovery scan. Each needs conformance tests
   built from deliberately truncated, torn, and bit-flipped packs.
+- **Two tests come before any of that code, and run in CI:**
+  1. Truncate a valid pack at every byte offset. At each offset the pack must
+     open as a clean prefix of whole commits, or fail cleanly; never a
+     partial commit, never a panic.
+  2. Flip each bit of a valid pack. Nothing may panic and nothing wrong may
+     be accepted as committed.
+  The replay function is fuzzed with the same oracle. Between them these
+  catch most layout mistakes before any codec exists, so they are written
+  first, against the frame encode/decode in `albumen-format`.
 - Dedupe needs no special format support: several entries may point at the
   same block offset.
 - `spec/SPEC.md` sections 4, 6, 9, and 10 need rewriting to match. This
@@ -365,10 +460,17 @@ tags, and captions.
    because it is not portable. Optional fields allow adding it later.
 4. **Photo metadata lives outside the pack.** Rebuild cost is acceptable.
 5. **Names are bytes with an encoding flag and hold a relative path.**
+6. **Every frame stores its own offset**, checked on read, so a valid frame
+   is valid only where it was written.
+7. **The high bit of the type byte is "must understand".** Unknown ancillary
+   types are skipped; unknown critical types refuse the pack.
+8. **The commit record carries a checksum over every byte since the previous
+   commit record.**
+9. **One block frame holds one whole original.** Originals of 4 GiB or more
+   are refused until chunking is designed, if it ever is.
 
 ## Still open
 
 1. **Journaled user data:** records in the pack, or a sidecar file?
 2. **Thumbnails:** a frame type in the pack, or a sidecar?
 3. **Repack tool:** is one needed to reclaim dead bytes?
-4. **A 4 GiB cap on a single block.** Fine for photos; a decision for video.
