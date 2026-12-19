@@ -7,9 +7,10 @@
 > files.
 
 Status: **draft, format version 0.** Sections 4 to 6 and 9 to 10 describe the
-layout decided in [ADR 0002](../docs/adr/0002-file-layout.md) and are not
-implemented yet. The code in `crates/albumen-format` still has the older
-49-byte block header, which ADR 0002 supersedes; it will be replaced.
+layout decided in [ADR 0002](../docs/adr/0002-file-layout.md). The structures
+and the in-memory replay are implemented in `crates/albumen-format` and
+tested against truncation at every byte and every bit flip. Not implemented
+yet: the two-barrier writer, file access, and the recovery scan.
 
 Where this document and an ADR disagree, this document wins for the bytes and
 the ADR explains why. Words in **bold** such as **must** and **must not**

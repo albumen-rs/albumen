@@ -21,7 +21,7 @@ flow of data through them. Status: pre-alpha, most of it is stubs.
 
 | Crate            | Responsibility                                                    | Depends on                          |
 | ---------------- | ----------------------------------------------------------------- | ----------------------------------- |
-| `albumen-format` | On-disk layout: constants, codec ID registry, block header. No codecs. | `blake3`, `thiserror`               |
+| `albumen-format` | On-disk layout: constants, frame, block, entry, commit record, and an in-memory log replay. No codecs. | `blake3`, `thiserror`               |
 | `albumen-codecs` | One module per codec. Transforms bytes, knows nothing about packs. | `albumen-format`, `zstd`, `thiserror` |
 | `albumen-core`   | Pack-level operations: ingest, dedupe, verify, recover.           | `albumen-format`, `albumen-codecs`, `blake3` |
 | `albumen-cli`    | `albumen` binary: `pack`, `unpack`, `verify`, `report`, `version`. | `albumen-core`, `albumen-format`, `clap` |
