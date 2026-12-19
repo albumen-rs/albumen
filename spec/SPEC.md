@@ -8,9 +8,12 @@
 
 Status: **draft, format version 0.** Sections 4 to 6 and 9 to 10 describe the
 layout decided in [ADR 0002](../docs/adr/0002-file-layout.md). The structures
-and the in-memory replay are implemented in `crates/albumen-format` and
-tested against truncation at every byte and every bit flip. Not implemented
-yet: the two-barrier writer, file access, and the recovery scan.
+and the in-memory replay are implemented in `crates/albumen-format`; the
+two-barrier writer and a streaming reader are implemented in
+`crates/albumen-core`. The readers are tested against truncation at every
+byte and every bit flip. Not implemented yet: the recovery scan, the
+`--ignore-critical` override, and `F_FULLFSYNC` on macOS (the writer uses
+plain `fsync` there).
 
 Where this document and an ADR disagree, this document wins for the bytes and
 the ADR explains why. Words in **bold** such as **must** and **must not**
@@ -200,6 +203,20 @@ order they were written. With one flush after the commit record, a power cut
 could leave entry records on disk while the blocks they name are not. The
 first barrier makes every block and entry durable before the commit record
 exists. The second makes the commit itself durable.
+
+#### Reopening a pack
+
+Before appending to an existing pack, a writer **must** walk its whole log.
+It **must** refuse to write if the walk finds damage anywhere, if the pack is
+sealed, or if the file header sets any flag.
+
+If the log ends in frames that no commit record covers, from a commit that
+was interrupted, the writer **must** remove them before appending: it cuts
+the file back to the end of the last validated commit record and flushes.
+Only bytes that no commit ever covered are removed, so nothing durable is
+lost. A writer **must not** append behind such frames: the next commit's
+checksum and entry count would then disagree with the frames before it, and
+the commit could never be validated.
 
 What a flush **must** be, per platform:
 

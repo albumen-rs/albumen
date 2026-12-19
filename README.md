@@ -53,10 +53,15 @@ any release.
 | 4     | Desktop app (Tauri + React)                     | Not started      |
 
 What works today: the on-disk structures (file header, frame, block, entry,
-commit record), an in-memory replay of a pack's log that is tested against
-truncation at every byte and every single bit flip, the `Stored` and `Zstd`
-codecs, and `albumen version`. The writer, the recovery scan, and every
-other subcommand are not implemented yet.
+commit record), a writer with the two-barrier commit, a streaming reader, and
+an in-memory replay of a pack's log. The readers are tested against
+truncation at every byte and every single bit flip. The `Stored` and `Zstd`
+codecs and `albumen version` work. The recovery scan, and every subcommand
+other than `version`, are not implemented yet.
+
+**Known weakness:** on macOS the writer flushes with plain `fsync`, which is
+weaker than the `F_FULLFSYNC` the specification requires. Until that is
+decided, a commit on macOS is less durable than on Linux and Windows.
 
 ## Build
 
