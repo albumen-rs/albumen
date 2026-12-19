@@ -1,0 +1,18 @@
+[package]
+name = "albumen-codecs"
+description = "Lossless codecs for the Albumen .mva format: one module per codec."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+albumen-format.workspace = true
+thiserror.workspace = true
+zstd.workspace = true
+
+[dev-dependencies]
+blake3.workspace = true
