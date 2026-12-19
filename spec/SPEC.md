@@ -6,11 +6,17 @@
 > not rely on it as the only copy of anything. Always keep your original
 > files.
 
-Status: skeleton. Headings and notes only; nothing here is final. The
-implementation in `crates/albumen-format` is the only reference for the parts
-marked *fixed*.
+Status: **draft, format version 0.** Sections 4 to 6 and 9 to 10 describe the
+layout decided in [ADR 0002](../docs/adr/0002-file-layout.md) and are not
+implemented yet. The code in `crates/albumen-format` still has the older
+49-byte block header, which ADR 0002 supersedes; it will be replaced.
 
-Format version: `0` (see `FORMAT_VERSION` in `albumen-format`).
+Where this document and an ADR disagree, this document wins for the bytes and
+the ADR explains why. Words in **bold** such as **must** and **must not**
+state a requirement. "Unspecified" means a writer must not depend on it and a
+reader must not check it.
+
+Format version: `0`.
 
 ## Table of contents
 
@@ -18,7 +24,7 @@ Format version: `0` (see `FORMAT_VERSION` in `albumen-format`).
 - [2. Terminology](#2-terminology)
 - [3. Byte order and integer encoding](#3-byte-order-and-integer-encoding)
 - [4. File layout](#4-file-layout)
-- [5. Block header](#5-block-header)
+- [5. Frame and block header](#5-frame-and-block-header)
 - [6. Entry table](#6-entry-table)
 - [7. Codec ID registry](#7-codec-id-registry)
 - [8. Thumbnail region](#8-thumbnail-region)
@@ -29,177 +35,571 @@ Format version: `0` (see `FORMAT_VERSION` in `albumen-format`).
 
 ## 1. Goals and non-goals
 
-Notes:
+Goals:
 
-- Goals: decode reproduces the original file bit-for-bit; an intact block is
-  recoverable from a damaged pack; the format is implementable without unsafe
-  code; append-only writes; index is rebuildable from the pack.
-- Non-goals: lossy or visually lossless recompression; encryption (may be a
-  later, separate layer); storing anything the original file did not contain;
-  stability of any 0.x layout.
+- Decoding reproduces the original file bit-for-bit.
+- An intact block is recoverable from a damaged pack.
+- A commit is either wholly present or wholly absent, after any crash.
+- A reader can walk the file from the start and know what every byte is.
+- No unsafe code is needed to read or write the format.
+- Packs are append-only. Existing bytes are never rewritten.
+
+Non-goals:
+
+- Lossy or visually lossless recompression.
+- Encryption. If it comes, it is a separate layer.
+- Storing anything the original file did not contain, beyond the name, path,
+  and modified time.
+- Stability of any 0.x layout.
 
 ## 2. Terminology
 
-Notes:
-
-- **Pack**: one `.mva` file containing many entries.
-- **Entry**: one original file's record: its metadata plus a reference to its
-  block.
-- **Block**: a block header followed by its encoded payload.
-- **Payload**: the original bytes as transformed by a codec.
+- **Pack**: one `.mva` file. A file header and a log.
+- **Log**: everything in a pack after the file header. A sequence of frames.
+- **Frame**: the fixed wrapper around every item. Defined in section 5.
+- **Item**: what a frame's payload holds: a block, an entry, a commit
+  record, or a type registered later.
+- **Block**: one original file, encoded by a codec.
+- **Entry**: the description of one original: its name and path, size,
+  modified time, hash, and where its block is.
+- **Commit**: one or more blocks, their entries, and a commit record. The
+  unit of atomicity.
+- **Commit record**: the frame that makes a commit durable.
+- **Pending**: an entry that has been read but whose commit record has not
+  been read and validated yet.
+- **Committed**: an entry whose commit record has been validated.
+- **Sealed**: a pack whose last commit record sets the sealed flag. Read-only.
+- **Ancillary** and **critical**: the two kinds of frame type, set by the
+  high bit of the type byte. Section 5.
 - **Original bytes**: the file exactly as it was before ingest.
-- **Index**: the list of entries and where to find their blocks.
-- **Thumbnail**: derived WebP image, 256 px long edge, never a source of truth.
+- **Index**: the SQLite database. A cache of the packs, rebuildable, except
+  for user data (section 6).
+- **Thumbnail**: a derived WebP image, 256 px long edge. Not defined by this
+  version.
 
 ## 3. Byte order and integer encoding
 
-Notes:
+- All integers are **little-endian** and fixed width: `u8`, `u16`, `u32`,
+  `u64`, `i64`. There are no variable-length integers.
+- Byte arrays are written in order, with no padding anywhere. Every structure
+  is packed.
+- Length-prefixed fields are `length` followed by `length` bytes. The width
+  of `length` is given with the field.
+- **Names are bytes, not text.** Section 6 gives the encoding flag.
+- Modified time is seconds (`i64`) since the Unix epoch plus nanoseconds
+  (`u32`). Creation time is not stored: it is not portable across operating
+  systems.
+- Every value read from a file is untrusted. **Every length and count must
+  be checked against its cap before any memory is allocated for it, and
+  before any read is issued based on it.**
+- Caps, as constants:
 
-- All integers are unsigned, little-endian, fixed width (`u8`, `u32`, `u64`).
-- No variable-length integers in 0.x. If they are introduced, their length
-  must be bounded by the header.
-- Strings are UTF-8, prefixed by a `u32` byte length, with a length limit
-  decided before the entry table is fixed.
-- Timestamps are signed 64-bit nanoseconds since the Unix epoch. Whether the
-  epoch or the range is right for pre-1970 dates is an open question.
-- Offsets and lengths from the file are untrusted and must be bounds-checked
-  before use.
+| Cap                            | Value       | Applies to                       |
+| ------------------------------ | ----------- | -------------------------------- |
+| `MAX_NAME_LEN`                 | 4096 bytes  | An entry's name, any encoding    |
+| `MAX_CODEC_PARAMS_LEN`         | 255 bytes   | Codec parameters in a block      |
+| `MAX_OPTIONAL_FIELD_LEN`       | 1024 bytes  | One optional field in an entry   |
+| `MAX_ENTRY_PAYLOAD_LEN`        | 8 KiB       | An entry frame's payload         |
+| `COMMIT_RECORD_PAYLOAD_LEN`    | exactly 64  | A commit record frame's payload  |
+| `MAX_BLOCK_PAYLOAD_LEN`        | 2³² − 1     | A block frame's payload          |
+| `MAX_PENDING_ENTRIES_BYTES`    | 1 MiB       | Pending entry payloads, per commit |
+| `MAX_COMMITTED_ENTRIES`        | 65,536      | Committed entries, per pack      |
 
 ## 4. File layout
 
-Notes:
+A pack is a 32-byte file header followed by a log. There is nothing else:
+no footer, no index, no trailer.
 
 ```
-+----------------------+
-| file header          |  magic, format version
-+----------------------+
-| block                |  <- append-only region
-| block                |
-| ...                  |
-+----------------------+
-| thumbnail region     |
-+----------------------+
-| footer index         |
-+----------------------+
-| redundant index      |
-+----------------------+
+offset 0
++----------------------------------+
+| file header               32 B   |  written once; holds no offsets
++----------------------------------+
+| frame: block                    |
+| frame: block                    |  commit 1
+| frame: entry   entry   ...      |
+| frame: commit record            |
++----------------------------------+
+| frame: block                    |
+| frame: entry                    |  commit 2
+| frame: commit record            |
++----------------------------------+
+| ...                              |
++----------------------------------+
+EOF
 ```
 
-- **File header**: magic, format version. Fixed size, at offset 0.
-- **Append-only blocks**: new entries are appended; existing blocks are never
-  rewritten. See ADR 0001 for why blocks live in packs.
-- **Footer index**: the entry table, written at the end so that appending
-  does not move it.
-- **Redundant index**: a second copy of the entry table, so that a damaged
-  footer does not lose the pack. Placement and ordering are undecided.
-- Pack target size: 64–256 MB (ADR 0001). This is a writer policy, not a
-  format limit.
-- Commit protocol for an append (when a new entry becomes durable) is
-  undecided.
+Rules:
 
-## 5. Block header
+- The log starts at offset 32 and ends at the end of the file.
+- Frames are contiguous. The frame after one frame starts exactly where
+  that frame ends.
+- A commit is, in order: its block frames, then its entry frames, then one
+  commit record frame.
+- Entries in a commit **must** come after every block they reference, within
+  the same commit.
+- The file header holds no offset and never changes after the file is
+  created. Nothing in the file points at anything else, except an entry
+  pointing at its block.
 
-Notes (partly fixed, see `albumen_format::BlockHeader`):
+### File header (32 bytes)
 
-- 49 bytes: magic (8), codec ID (1), length (8), checksum (32).
-- Magic is shared with the file header so that one scan pattern serves
-  recovery.
-- Open question: should the checksum cover the header fields as well as the
-  payload?
+| Offset | Size | Field                 |
+| ------ | ---- | --------------------- |
+| 0      | 8    | magic `MVA\x1aPACK`   |
+| 8      | 4    | format version (u32). `0`. |
+| 12     | 2    | header size (u16). Always 32. |
+| 14     | 2    | flags (u16).           |
+| 16     | 16   | zero                  |
+
+A reader **must** refuse a file shorter than 32 bytes, or one whose magic or
+header size is wrong.
+
+Flag bits:
+
+| Bits    | Meaning                                                            |
+| ------- | ------------------------------------------------------------------ |
+| 0       | Has an optional index. Reserved. **Must not** be written today.    |
+| 1–7     | Reader-safe features. A reader may open the pack. A writer **must** refuse it. |
+| 8–15    | Reader-affecting features. A reader **must** refuse the pack.      |
+
+The rule behind the table: a feature that changes how the pack **must be
+read** stops the reader. A feature that merely adds information is safe to
+read and unsafe to extend.
+
+When a writer first creates a pack it flushes the file and then flushes the
+containing directory, so that the file's name cannot be lost on its own. On
+Windows a directory cannot be flushed; the writer does nothing there.
+
+### Pack size and entry count
+
+The 64–256 MB pack size from ADR 0001 is a **target, not a cap**. No frame
+limit enforces it. The writer never splits an original:
+
+- When the current pack has reached the target, the writer starts a new pack
+  for the next original.
+- An original larger than the target gets a pack of its own.
+- When the next commit would push the pack past `MAX_COMMITTED_ENTRIES`, the
+  writer rolls over to a new pack and reports the pack it closed. With
+  dedupe, duplicate entries add no block bytes, so a library of tiny
+  sidecar files reaches the cap before the pack is full.
+
+### Writing a commit
+
+1. Append the block frames.
+2. Append the entry frames.
+3. **Flush** the file.
+4. Append the commit record frame.
+5. **Flush** the file.
+
+The commit is durable only when step 5 returns.
+
+One flush is not enough. Storage does not promise to persist bytes in the
+order they were written. With one flush after the commit record, a power cut
+could leave entry records on disk while the blocks they name are not. The
+first barrier makes every block and entry durable before the commit record
+exists. The second makes the commit itself durable.
+
+What a flush **must** be, per platform:
+
+| Operating system | Call                                                                     |
+| ---------------- | ------------------------------------------------------------------------ |
+| Linux             | `fsync` on the file, and `fsync` on the containing directory after creating or renaming a file |
+| macOS             | `F_FULLFSYNC`. Plain `fsync` only empties a drive's write cache when the drive chooses to. |
+| Windows           | `FlushFileBuffers`                                                       |
+
+Some drives and USB bridges acknowledge these calls without persisting. No
+software can detect that. It is a limit of the format, not something the
+format fixes.
+
+## 5. Frame and block header
+
+### Frame
+
+Every item in the log is wrapped in one frame.
+
+| Offset | Size  | Field                                                 |
+| ------ | ----- | ----------------------------------------------------- |
+| 0      | 4     | frame magic `MVL\x1a`                                 |
+| 4      | 1     | type                                                  |
+| 5      | 1     | flags. Zero unless defined for the type.              |
+| 6      | 2     | zero                                                  |
+| 8      | 8     | frame offset (u64): the file offset of this frame's first byte |
+| 16     | 4     | payload length (u32)                                  |
+| 20     | 16    | header checksum: BLAKE3 of bytes 0–20, truncated to its first 16 bytes |
+| 36     | len   | payload                                               |
+| 36+len | 32    | payload checksum: BLAKE3 of the payload               |
+
+A frame is 68 bytes plus its payload.
+
+A frame is **valid at a position** only if all of these hold:
+
+1. Its header checksum matches.
+2. Its stored frame offset equals the position it was read at.
+3. Its type is not `0x00`, and its payload length is within the cap for its
+   type.
+4. The whole frame lies inside the file.
+5. Its payload checksum matches.
+
+They are checked in that order, so that a bad header costs one 36-byte read
+and nothing is allocated for it.
+
+Why the offset is in the header: a valid frame copied anywhere else,
+including the frames inside a `.mva` file that is itself stored in a pack,
+stores a different offset than where it is being read, and fails check 2.
+This is what makes the recovery scan in section 10 trustworthy.
+
+### Types
+
+The high bit of the type byte (`0x80`) means **must understand**.
+
+| Type          | Item        | Meaning                                                   |
+| ------------- | ----------- | --------------------------------------------------------- |
+| `0x00`        | —           | Invalid. Always rejected.                                 |
+| `0x81`        | Block       | One original, encoded by a codec                          |
+| `0x82`        | Entry       | Describes one original. Section 6.                        |
+| `0x83`        | Commit record | Ends a commit                                           |
+| `0x01`–`0x3F` | —           | Registered ancillary types, reserved                      |
+| `0x84`–`0xBF` | —           | Registered critical types, reserved                       |
+| `0x40`–`0x7F` | —           | Experimental ancillary. Private use; never written by official tools |
+| `0xC0`–`0xFF` | —           | Experimental critical. Private use; never written by official tools |
+
+Payload limits by type:
+
+| Type          | Payload                |
+| ------------- | ---------------------- |
+| `0x81`        | At most `MAX_BLOCK_PAYLOAD_LEN` |
+| `0x82`        | At most `MAX_ENTRY_PAYLOAD_LEN` |
+| `0x83`        | Exactly `COMMIT_RECORD_PAYLOAD_LEN` |
+| Any other     | At most `MAX_BLOCK_PAYLOAD_LEN` |
+
+A reader's obligations:
+
+- **Unknown ancillary** type, valid frame: skip it by its length and
+  continue.
+- **Unknown critical** type, or `0x00`: stop and refuse the pack. Skipping a
+  critical frame would be worse than an error: a future record meaning
+  "supersedes" or "deleted" could leave stale entries looking live.
+- A writer **must** refuse to append after a frame of any unknown type,
+  ancillary or critical.
+
+**The refusal has one deliberate override.** A pack written by a newer tool
+may contain critical types this tool has never heard of, and the user still
+needs their originals. A recovery command run with an explicit flag (working
+name `albumen recover --ignore-critical`) skips unknown critical frames and
+extracts every original it can. It warns that deleted or superseded entries
+may reappear. The override is never the default, is never available to a
+writer, and its output is marked as recovered.
+
+### Block payload (`0x81`)
+
+| Size   | Field                |
+| ------ | -------------------- |
+| 1      | codec ID. Section 7. |
+| 1 + n  | codec params: `n` (u8) then `n` bytes, at most `MAX_CODEC_PARAMS_LEN` |
+| rest   | encoded bytes        |
+
+Decoding the encoded bytes with the named codec and params **must** reproduce
+the original bytes, whose BLAKE3 hash is in the entry.
+
+One block frame holds one whole original. Nothing is chunked. The payload
+length is a `u32`, so an original whose encoded form does not fit in
+`MAX_BLOCK_PAYLOAD_LEN` cannot be stored: `pack` skips that file, says so
+with its name and size, and lists it in the report. One oversized file
+**must not** stop an import.
 
 ## 6. Entry table
 
-Notes. Each entry records:
+There is no table in the file. The entries **are** the log: each entry is one
+frame, and the list of committed entries is what a reader holds after
+replaying the log.
 
-- **Original name**: file name as ingested. How paths are stored (relative,
-  separated, normalized) is undecided.
-- **Size**: original byte size (`u64`).
-- **Timestamps**: modification time at minimum; whether creation time is
-  kept is undecided.
-- **Original BLAKE3**: 32-byte hash of the original bytes. This is the proof
-  of a correct decode.
-- **Codec ID and params**: which codec encodes the block and with what
-  settings.
-- **Metadata**: block offset and length, plus extracted photo metadata
-  (dimensions, camera model, date taken). How much belongs in the pack
-  rather than in the rebuildable index is undecided.
+### Entry payload (`0x82`)
+
+| Size     | Field           | Notes                                                  |
+| -------- | --------------- | ------------------------------------------------------ |
+| 8        | block offset    | File offset of the block's **frame** (its magic)       |
+| 8        | original size   | In bytes                                               |
+| 8        | modified time   | Seconds since the Unix epoch (i64)                     |
+| 4        | nanoseconds     | 0 to 999,999,999. Any other value makes the entry invalid. |
+| 1        | name encoding   | `0` = UTF-8, `1` = raw bytes, `2` = WTF-8              |
+| 2 + m    | name            | `m` (u16) then `m` bytes, at most `MAX_NAME_LEN`       |
+| 32       | original BLAKE3 | The proof of a correct decode                          |
+| 1        | codec ID        | **Must** equal the block's. A mismatch is an error.    |
+| rest     | optional fields | Zero or more. See below.                               |
+
+An entry is valid only if every field fits inside the payload, and the
+optional fields end exactly at the end of the payload.
+
+**Several entries may name the same block offset.** That is how duplicates
+are stored: the bytes once, one entry per original file. Dedupe needs no
+other format support.
+
+### Name
+
+**The name is bytes with an encoding flag. It is never assumed to be UTF-8.**
+
+| Encoding | Meaning                        | Produced on  |
+| -------- | ------------------------------ | ------------ |
+| 0        | Valid UTF-8                    | Any platform |
+| 1        | Raw bytes, not valid UTF-8     | Linux and other Unix |
+| 2        | WTF-8: UTF-8 that may hold unpaired surrogates | Windows |
+
+The goal is that `unpack` gives back the same file name the operating system
+had, not an approximation of it. A writer **must** store encoding `0` when
+the name is valid UTF-8, and the platform's form otherwise.
+
+**The name is a relative path**, with components separated by `/`, from the
+root that was ingested: `2019/Trip/IMG_1.jpg`, not `IMG_1.jpg`. Folder
+structure cannot be re-extracted from photo bytes, so it belongs in the pack.
+
+A stored path **must not** be absolute, contain a drive letter, or contain a
+`..`, `.`, or empty component. Writers enforce this. Readers check it, and
+`unpack` treats a violation as an error for that entry, never as a write
+outside the destination directory. On `unpack`, `/` becomes the platform's
+separator.
+
+### Optional fields
+
+Optional fields let an entry grow without breaking old packs or old readers.
+Each is `type` (u8), `length` (u16), `value` (`length` bytes, at most
+`MAX_OPTIONAL_FIELD_LEN`). They run to the end of the entry payload.
+
+A reader ignores any type it does not know. A field that overruns the end of
+the payload makes the entry invalid.
+
+| Type    | Field         | State                                                          |
+| ------- | ------------- | -------------------------------------------------------------- |
+| 0       | —             | Invalid                                                        |
+| 1       | creation time | Reserved. Not written: creation time is not portable across operating systems. |
+| 2–127   | —             | Reserved for future registered fields                          |
+| 128–255 | —             | Experimental, private use                                      |
+
+### What is not in the pack
+
+Photo metadata is not in the pack. Dimensions, camera model, and date taken
+can be re-extracted from the original bytes, so they belong in the index.
+The pack holds only what is needed to give the original file back: its
+bytes, its name and path, its modified time, and its hash.
+
+The index is rebuildable from packs, **except for user data**:
+
+| Data                                 | Rebuildable from packs?        |
+| ------------------------------------ | ------------------------------ |
+| File list, sizes, hashes, paths      | Yes                            |
+| Dimensions, camera model, date taken | Yes, by decoding originals     |
+| Thumbnails                           | Yes, by decoding originals     |
+| Albums, favorites, tags, captions    | **No.** This is the user's work. |
+
+Until user data is journaled, the index file holds irreplaceable data and
+**must be backed up**. This must be stated in the app and its documentation,
+not only here. User data, when journaled, gets its own registered type.
+
+### Commit record payload (`0x83`, exactly 64 bytes)
+
+| Size | Field                |
+| ---- | -------------------- |
+| 8    | commit sequence      |
+| 8    | first entry offset   |
+| 4    | entry count          |
+| 2    | flags                |
+| 32   | commit checksum      |
+| 10   | zero                 |
+
+- **Commit sequence** starts at 1 for the first commit and increases by
+  exactly 1 per commit. A reader rejects any other value.
+- **First entry offset** is the file offset of the first entry frame of this
+  commit. With a zero-entry commit its value is unspecified: writers write 0
+  and readers do not check it.
+- **Entry count** is the number of entry frames in this commit.
+- **Flags**, bit 0: the pack is **sealed**. No writer may append to a sealed
+  pack, and no later commit record may follow. All other bits are zero.
+- **Commit checksum**: section 9.
 
 ## 7. Codec ID registry
 
-Notes (fixed, see `albumen_format::CodecId`):
+| ID(s)         | Codec      | State                      |
+| ------------- | ---------- | -------------------------- |
+| `0`           | Stored     | Available                  |
+| `1`           | Zstd       | Available                  |
+| `2`           | Lepton     | Reserved, not implemented  |
+| `3`–`127`     | Reserved   | Future registered codecs   |
+| `128`–`253`   | Experimental | Private use; never written by official tools |
+| `254`–`255`   | Invalid    | Always rejected            |
 
-| ID(s)         | Codec               | State                       |
-| ------------- | ------------------- | --------------------------- |
-| 0             | Stored              | Available                   |
-| 1             | Zstd                | Available                   |
-| 2             | Lepton              | Reserved, not implemented   |
-| 3–127         | Reserved            | Future registered codecs    |
-| 128–253       | Experimental        | Private use; never written by official tools |
-| 254–255       | Invalid             | Always rejected             |
+An entry or block with an ID outside `0`–`2` is an error for that entry. The
+rest of the pack is unaffected: a new codec must not invalidate a whole pack
+for old readers.
 
-- Unknown IDs are an error. A decoder must never guess.
-- A new codec requires a specification of its exact byte stream, so that
-  every implementation produces identical stored bytes.
+A new codec requires a specification of its exact byte stream and the meaning
+of its params, so that every implementation produces identical stored bytes.
 
 ## 8. Thumbnail region
 
-Notes:
+**Not defined in this version.** There is no thumbnail region. ADR 0002
+leaves thumbnails for a later ADR: either their own frame type or a sidecar
+file.
 
-- WebP, 256 px long edge. Derived data.
-- Must be possible to delete and rebuild the whole region from the pack.
-- A thumbnail is never used to verify or reconstruct an original.
+What is fixed regardless of where they live:
+
+- WebP, 256 px long edge.
+- Derived data. They can be deleted and rebuilt from the originals.
+- Never used to verify or reconstruct an original.
 
 ## 9. Checksums
 
-Notes:
+BLAKE3 is the only hash in the format. It is used in four places:
 
-- BLAKE3 everywhere: original hash per entry, payload checksum per block.
-- BLAKE3 is used as a checksum. Accidental-corruption detection is the
-  requirement; no claim is made about adversarial forgery.
-- Whether the footer and redundant index carry their own checksums is
-  undecided (they should).
+| Where               | Covers                                                   | Size    |
+| ------------------- | -------------------------------------------------------- | ------- |
+| Frame header        | Bytes 0–20 of the frame                                  | 16 (truncated) |
+| Frame payload       | The payload                                              | 32      |
+| Entry               | The original bytes                                       | 32      |
+| Commit record       | Every byte from the end of the previous commit record frame to the start of this one | 32 |
+
+The header checksum is the first 16 bytes of the BLAKE3 digest. It protects
+12 bytes of fields, 16 bytes is ample against corruption, and it keeps small
+frames small.
+
+**The commit checksum** is the BLAKE3 of every byte from the end of the
+previous commit record frame (offset 32 for the first commit) up to the start
+of this commit record's frame. It covers whole frames, header, payload, and
+payload checksum, in order.
+
+Why it is needed: the per-frame checksums and the offset check cannot see a
+frame that is replaced by a different valid frame of the same size, copied in
+from another pack. The commit checksum attests every block and entry it
+commits, in order, so a reader that has walked the same bytes computes the
+same value and any such substitution is detected.
+
+BLAKE3 is used as a checksum. Detecting accidental corruption is the
+requirement. No claim is made about adversarial forgery.
+
+**Skipped frames are still hashed.** An unknown ancillary frame is skipped
+for meaning but its bytes are fed to the commit checksum, so that a reader
+which understands the type and one which does not compute the same value.
 
 ## 10. Recovery procedure
 
-Notes:
+### Reading a pack (the normal path)
 
-- Goal: extract every intact entry from a pack whose index is missing or
-  damaged, losing as little as possible.
-- Procedure: scan the file for the block magic; at each hit, parse the block
-  header and check the bounds; read the payload and check its BLAKE3
-  checksum; if it matches, decode it and record the recovered entry; if not,
-  resume the scan just after the hit.
-- False-positive magic hits inside payload data are expected and must be
-  harmless (they fail the checksum).
-- Original names may be lost in this procedure. The report must say so
-  rather than invent names.
-- This procedure needs a conformance test before the format reaches 1.0.
+1. Read the file header. Refuse on bad magic, wrong header size, or a
+   reader-affecting flag. Open read-only if a reader-safe flag is set.
+2. From offset 32, walk frame to frame. After each accepted frame the next
+   starts where it ended. Nothing is searched for.
+   - Validate the frame (section 5), in order.
+   - Skip unknown ancillary frames. Stop and refuse on an unknown critical
+     type, unless this is the recovery override, which skips it and carries
+     on.
+   - Check block frames and skip them by their length. A block payload is
+     never held in memory during the walk.
+   - Collect entry frames into the **pending** list. If the pending entry
+     payloads of one commit exceed `MAX_PENDING_ENTRIES_BYTES`, the walk
+     treats it as damage from here on.
+   - Feed every byte walked since the last commit record into the running
+     commit checksum.
+   - On a commit record: check its sequence, first entry offset, entry count,
+     and commit checksum against the pending entries and the running hash.
+     If they all agree, move the pending entries to **committed** and
+     continue. If not, the log is damaged from here on.
+   - If the committed count would exceed `MAX_COMMITTED_ENTRIES`, refuse the
+     pack.
+3. At the end of the file, the committed entries are the pack's contents.
+   Pending entries left over belong to an interrupted commit. They are
+   reported and ignored, with any blocks only they reference.
+4. If a frame fails validation, the walk stops there. Everything committed
+   before it is intact.
+
+### Recovery
+
+Recovery is used when the walk fails before the end of the file. Its goal is
+to find intact frames after the point of damage.
+
+1. Scan forward from the damaged frame's start for the frame magic. The scan
+   streams and allocates nothing.
+2. At each hit, validate the frame completely (section 5), including that its
+   stored offset equals the position it was read at.
+3. Resume the walk from an accepted frame. If it fails again, resume scanning
+   from the frame that failed.
+
+No further rule is needed to trust a hit. A frame inside a stored `.mva`
+payload stores its offset **inside the nested file**, which is never where it
+is being read, so it fails validation. The same check rejects a frame copied
+from another place in the same pack. Random bytes would have to produce a
+header checksum that also encodes the exact position.
+
+**Known limitation: a recovered frame is intact but its commit is
+unverified.** Nothing proves a frame found by scanning was committed. An
+entry from an interrupted commit looks exactly like a committed one once the
+commit records around it are lost. Recovery reports such frames as
+*recovered, commit unverified*, separately from the committed entries, and
+lists their original BLAKE3 hashes. It never merges them silently.
+
+**A file with bytes missing from its front is not recovered.** Its header
+magic is gone, so it does not open, and every stored offset would be wrong
+by the same amount. Files are truncated at the end, not the start, and that
+case is covered.
 
 ## 11. Versioning and compatibility policy
 
-Notes:
-
-- 0.x: **no compatibility is promised in either direction.** A file written
-  by one 0.x build may be unreadable by another.
-- Planned rule from 1.0 onward: a reader must accept every file with a lower
+- **0.x: no compatibility is promised in either direction.** A pack written
+  by one 0.x build may be unreadable by another. Format version 0 already
+  changed its block layout once.
+- Planned rule from 1.0 onward: a reader must accept every pack with a lower
   minor version, and must refuse a higher minor version with a clear error.
-  Major version changes may break anything.
-- Readers must refuse files with an unknown **codec ID** only for the affected
-  entries, not for the whole pack, so that new codecs can be added without
-  invalidating old readers.
+  A major version change may break anything.
+- **Forward compatibility comes from three mechanisms, all already in the
+  layout:**
+  - Frame types. A new **ancillary** type is skipped by old readers. A new
+    **critical** type makes old readers refuse the pack cleanly, with the
+    recovery override as the way out.
+  - Header flags, with the same reader-safe and reader-affecting split.
+  - Optional fields on entries.
+- A new codec does not invalidate a pack for old readers: only the entries
+  that use it are affected.
 - Every breaking change needs an ADR, a new test vector, and a note here.
 
 ## 12. Conformance tests
 
-Notes:
+Purpose: prove that every implementation of `.mva` reads the same bytes and
+gives the same original files back. Vectors live in `test-vectors/`.
 
-- Purpose: prove that every implementation of `.mva` reads and writes the
-  same bytes.
-- Vectors live in `spec/test-vectors/`. Each has a sidecar listing the
-  format version, original BLAKE3 hashes, sizes, and the expected outcome.
-- Planned suite, per vector: parse without panic; decode every entry and
-  match the recorded hashes; reject each corrupted variant (truncated,
-  bit-flipped, bad magic, unknown codec) with the expected error class;
-  recover the expected entries from a damaged vector.
-- Corrupted variants are generated deterministically from the clean vector,
-  so that they never need to be stored.
+Two tests come **before** any of the format code, and run in CI:
+
+1. **Truncation.** Take a valid pack and truncate it at every byte offset.
+   At each offset the pack must open as a clean prefix of whole commits, or
+   fail cleanly. Never a partial commit, never a panic.
+2. **Bit flips.** Flip each bit of a valid pack, one at a time. Nothing may
+   panic, and nothing wrong may be accepted as committed.
+
+The replay function is fuzzed with the same oracle. Between them these catch
+most layout mistakes before any codec exists.
+
+The full suite, per vector:
+
+| Test                       | Passes when                                                   |
+| -------------------------- | ------------------------------------------------------------- |
+| Parse                      | The vector parses without panic                               |
+| Round trip                 | Every entry decodes and matches its recorded BLAKE3 hash and size |
+| Truncation                 | As above, at every offset                                     |
+| Bit flips                  | As above, at every bit                                        |
+| Same-size substitution     | A valid frame copied over another of the same size is rejected by the commit checksum |
+| Displaced frame            | A valid frame moved to another offset is rejected             |
+| Torn commit                | Blocks and entries without a commit record are reported as pending and never committed |
+| Bad paths                  | `..`, absolute, drive-letter, and empty-component names are rejected |
+| Oversized lengths          | Every cap in section 3 is enforced before allocation          |
+| Unknown ancillary type     | Skipped, and the commit checksum still matches                |
+| Unknown critical type      | The pack is refused; the override extracts and marks the output |
+| Recovery                   | The expected frames are found after deliberate damage, reported as commit-unverified |
+
+Each vector is a small `.mva` file plus a sidecar `<name>.txt` holding the
+format version, the BLAKE3 hash and byte size of every original it contains,
+and the expected outcome.
+
+Rules:
+
+- Only synthetic images, or photos from `albumen-corpus` with GPS and
+  personal metadata stripped.
+- Vectors are never regenerated to match a changed implementation. If the
+  format changes, add a new vector and record here which versions can read
+  which vectors.

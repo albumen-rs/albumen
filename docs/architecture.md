@@ -68,8 +68,9 @@ allocation sizes without a bound.
 - Packs are append-only. Writes go to a new block; existing blocks are not
   rewritten.
 - The index is a cache. Deleting it loses nothing.
-- Recovery scans for block magic, so intact blocks in a damaged pack can still
-  be found and extracted (see `spec/SPEC.md`).
+- Recovery scans for frame magic and checks each frame's stored offset, so
+  intact blocks in a damaged pack can still be found and extracted (see
+  `spec/SPEC.md`).
 
 ## Build and quality gates
 
