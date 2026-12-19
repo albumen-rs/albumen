@@ -17,7 +17,7 @@ use albumen_format::{
     ItemType, COMMIT_FLAG_SEALED, FRAME_OVERHEAD,
 };
 
-use crate::sync::{durable_sync, sync_parent_dir};
+use crate::sync::{durable_sync, sync_parent_dir, Durability};
 use crate::{reader::PackReader, CoreError, NotWritable};
 
 /// How much of a block is written at a time.
@@ -54,6 +54,9 @@ pub struct PackWriter {
     known_blocks: HashSet<u64>,
     sealed: bool,
     poisoned: bool,
+    /// Set when a flush on this volume had to fall back from the full flush
+    /// to a plain `fsync`. The error is the one the full flush returned.
+    reduced_durability: Option<io::Error>,
 }
 
 impl PackWriter {
@@ -81,6 +84,7 @@ impl PackWriter {
             known_blocks: HashSet::new(),
             sealed: false,
             poisoned: false,
+            reduced_durability: None,
         };
         let header = FileHeader::new().encode();
         writer.write(&header)?;
@@ -140,6 +144,7 @@ impl PackWriter {
             known_blocks,
             sealed: false,
             poisoned: false,
+            reduced_durability: None,
         })
     }
 
@@ -153,6 +158,21 @@ impl PackWriter {
     #[must_use]
     pub fn offset(&self) -> u64 {
         self.offset
+    }
+
+    /// Why commits in this pack are less durable than the format promises,
+    /// if a flush on its volume was refused and a plain `fsync` was used.
+    ///
+    /// A caller **must** show this to the user as a warning, such as
+    /// "reduced durability on this volume": the pack is then only as durable
+    /// as plain `fsync` makes it. It is never a silent downgrade. The value
+    /// is the error the full flush returned, the first time it happened.
+    ///
+    /// TODO: surface this in the CLI and in `report` when they are
+    /// implemented.
+    #[must_use]
+    pub fn reduced_durability(&self) -> Option<&io::Error> {
+        self.reduced_durability.as_ref()
     }
 
     /// Adds a block holding one original, encoded by `codec`, and returns
@@ -335,10 +355,15 @@ impl PackWriter {
     }
 
     /// Empties the buffer into the file and flushes the file to durable
-    /// storage.
+    /// storage. A flush that had to fall back is remembered, not reported as
+    /// a failure: see [`PackWriter::reduced_durability`].
     fn sync_current(&mut self) -> io::Result<()> {
         self.file.flush()?;
-        durable_sync(self.file.get_ref())
+        match durable_sync(self.file.get_ref())? {
+            Durability::Full => {}
+            Durability::Reduced { cause } => self.note_reduced(cause),
+        }
+        Ok(())
     }
 
     /// [`sync_current`], then the containing directory.
@@ -347,10 +372,18 @@ impl PackWriter {
             self.poisoned = true;
             return Err(err.into());
         }
-        if let Err(err) = sync_parent_dir(path) {
-            self.poisoned = true;
-            return Err(err.into());
+        match sync_parent_dir(path) {
+            Ok(Durability::Full) => {}
+            Ok(Durability::Reduced { cause }) => self.note_reduced(cause),
+            Err(err) => {
+                self.poisoned = true;
+                return Err(err.into());
+            }
         }
         Ok(())
+    }
+
+    fn note_reduced(&mut self, cause: io::Error) {
+        self.reduced_durability.get_or_insert(cause);
     }
 }

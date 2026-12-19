@@ -140,6 +140,10 @@ fn commit_round_trips_through_the_file() {
         original,
     );
     writer.commit().expect("commit");
+    // A commit on a volume that accepts the full flush reports no downgrade.
+    // The fallback itself can only be exercised on a volume that refuses
+    // F_FULLFSYNC, which no CI runner has.
+    assert!(writer.reduced_durability().is_none());
     drop(writer);
 
     let mut reader = PackReader::open(&path).expect("open");
