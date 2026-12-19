@@ -1,0 +1,356 @@
+//! Writing a pack with the two-barrier commit.
+//!
+//! A commit is blocks, then entries, then a commit record, with a flush
+//! before the record and a flush after it. See `sync.rs` for what a flush
+//! is on each platform, and ADR 0002 for why one flush is not enough.
+
+use std::collections::HashSet;
+use std::fs::{File, OpenOptions};
+use std::io::{self, Seek, SeekFrom, Write};
+use std::path::Path;
+
+use albumen_format::constants::{
+    MAX_BLOCK_PAYLOAD_LEN, MAX_CODEC_PARAMS_LEN, MAX_COMMITTED_ENTRIES,
+};
+use albumen_format::{
+    encode_frame, encode_frame_header, CodecId, CommitRecord, Entry, FileHeader, FormatError,
+    ItemType, COMMIT_FLAG_SEALED, FRAME_OVERHEAD,
+};
+
+use crate::sync::{durable_sync, sync_parent_dir};
+use crate::{reader::PackReader, CoreError, NotWritable};
+
+/// How much of a block is written at a time.
+const CHUNK_LEN: usize = 64 * 1024;
+
+/// What a successful commit did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Commit {
+    /// The commit's sequence number.
+    pub sequence: u64,
+    /// File offset of the commit record frame.
+    pub offset: u64,
+    /// Entries this commit made durable.
+    pub entries: u32,
+    /// Whether this commit sealed the pack.
+    pub sealed: bool,
+}
+
+/// A writer positioned at the end of a pack's committed log.
+///
+/// After any failed write the writer is **poisoned**: every later call
+/// fails, and the writer must be dropped. The file may then end in frames
+/// that were never committed. The next [`PackWriter::open`] removes them.
+pub struct PackWriter {
+    file: io::BufWriter<File>,
+    /// Where the next frame will be written.
+    offset: u64,
+    commit_hasher: blake3::Hasher,
+    pending_first: Option<u64>,
+    pending_count: usize,
+    sequence: u64,
+    committed_entries: usize,
+    /// Every block a new entry may point at.
+    known_blocks: HashSet<u64>,
+    sealed: bool,
+    poisoned: bool,
+}
+
+impl PackWriter {
+    /// Creates a new, empty pack.
+    ///
+    /// Fails if the file exists. Flushes the file and then its directory, so
+    /// that the new file's name is durable.
+    ///
+    /// # Errors
+    ///
+    /// [`CoreError::Io`].
+    pub fn create(path: impl AsRef<Path>) -> Result<Self, CoreError> {
+        let file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path.as_ref())?;
+        let mut writer = Self {
+            file: io::BufWriter::new(file),
+            offset: 0,
+            commit_hasher: blake3::Hasher::new(),
+            pending_first: None,
+            pending_count: 0,
+            sequence: 0,
+            committed_entries: 0,
+            known_blocks: HashSet::new(),
+            sealed: false,
+            poisoned: false,
+        };
+        let header = FileHeader::new().encode();
+        writer.write(&header)?;
+        writer.sync(path.as_ref())?;
+        writer.offset = header.len() as u64;
+        Ok(writer)
+    }
+
+    /// Opens an existing pack for appending.
+    ///
+    /// Walks the whole log first. Refuses a pack that is sealed, that sets a
+    /// header flag, or that is damaged anywhere.
+    ///
+    /// If the log ends in frames that were never committed, from a commit
+    /// that was interrupted, they are removed: the file is cut back to the
+    /// end of the last validated commit record and flushed. Only bytes that
+    /// no commit ever covered are removed.
+    ///
+    /// # Errors
+    ///
+    /// [`CoreError::NotWritable`], [`CoreError::Format`] for the file
+    /// header, or [`CoreError::Io`].
+    pub fn open(path: impl AsRef<Path>) -> Result<Self, CoreError> {
+        let mut file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path.as_ref())?;
+        let replay = PackReader::new(&mut file)?.read_to_end()?;
+        if let Some(err) = replay.damage {
+            return Err(NotWritable::Damaged(err).into());
+        }
+        if replay.sealed {
+            return Err(NotWritable::Sealed.into());
+        }
+        if !replay.header.is_writable() {
+            return Err(NotWritable::ReadOnlyFlags(replay.header.flags).into());
+        }
+        let committed_end = replay.committed_end;
+        if file.metadata()?.len() > committed_end || !replay.pending.is_empty() {
+            file.set_len(committed_end)?;
+            durable_sync(&file)?;
+        }
+        file.seek(SeekFrom::Start(committed_end))?;
+        let known_blocks = replay
+            .entries
+            .iter()
+            .map(|entry| entry.block_offset)
+            .collect();
+        Ok(Self {
+            file: io::BufWriter::new(file),
+            offset: committed_end,
+            commit_hasher: blake3::Hasher::new(),
+            pending_first: None,
+            pending_count: 0,
+            sequence: replay.commits,
+            committed_entries: replay.entries.len(),
+            known_blocks,
+            sealed: false,
+            poisoned: false,
+        })
+    }
+
+    /// How many entries are committed in this pack.
+    #[must_use]
+    pub fn committed_entries(&self) -> usize {
+        self.committed_entries
+    }
+
+    /// The file offset where the next frame will be written.
+    #[must_use]
+    pub fn offset(&self) -> u64 {
+        self.offset
+    }
+
+    /// Adds a block holding one original, encoded by `codec`, and returns
+    /// the block's frame offset for an entry to name.
+    ///
+    /// The block is not durable until the next [`Self::commit`]. Its data is
+    /// streamed to the file and never held whole in memory.
+    ///
+    /// # Errors
+    ///
+    /// [`CoreError::Format`] if the params or the payload are too large;
+    /// nothing is written then. [`CoreError::WriterPoisoned`] after an
+    /// earlier failure. [`CoreError::Io`], which poisons the writer.
+    pub fn add_block(
+        &mut self,
+        codec: CodecId,
+        params: &[u8],
+        data: &[u8],
+    ) -> Result<u64, CoreError> {
+        self.check()?;
+        if params.len() > MAX_CODEC_PARAMS_LEN {
+            return Err(FormatError::CodecParamsTooLong(params.len()).into());
+        }
+        let prefix_len = 2 + params.len();
+        let payload_len = prefix_len
+            .checked_add(data.len())
+            .filter(|len| *len as u64 <= u64::from(MAX_BLOCK_PAYLOAD_LEN))
+            .ok_or(FormatError::InvalidBlock {
+                offset: self.offset,
+                reason: "payload is larger than a block may hold",
+            })?;
+
+        let offset = self.offset;
+        let item_type = ItemType::Block.to_u8();
+        let mut prefix = Vec::with_capacity(prefix_len);
+        prefix.push(codec.to_u8());
+        prefix.push(params.len() as u8);
+        prefix.extend_from_slice(params);
+
+        let mut payload_hasher = blake3::Hasher::new();
+        let written = (|| -> io::Result<()> {
+            let header = encode_frame_header(
+                item_type,
+                0,
+                offset,
+                u32::try_from(payload_len).expect("checked against the block cap"),
+            );
+            self.file.write_all(&header)?;
+            self.commit_hasher.update(&header);
+            self.file.write_all(&prefix)?;
+            self.commit_hasher.update(&prefix);
+            payload_hasher.update(&prefix);
+            for chunk in data.chunks(CHUNK_LEN) {
+                self.file.write_all(chunk)?;
+                self.commit_hasher.update(chunk);
+                payload_hasher.update(chunk);
+            }
+            let checksum = *payload_hasher.finalize().as_bytes();
+            self.file.write_all(&checksum)?;
+            self.commit_hasher.update(&checksum);
+            Ok(())
+        })();
+        if let Err(err) = written {
+            self.poisoned = true;
+            return Err(err.into());
+        }
+        self.offset += (FRAME_OVERHEAD + payload_len) as u64;
+        self.known_blocks.insert(offset);
+        Ok(offset)
+    }
+
+    /// Adds an entry naming a block added with [`Self::add_block`] in this
+    /// session. Several entries may name the same block: that is a
+    /// duplicate.
+    ///
+    /// # Errors
+    ///
+    /// [`CoreError::EntryWithoutBlock`] if the entry names a block this
+    /// writer does not know, [`CoreError::TooManyEntries`] if the commit
+    /// would push the pack past its entry cap, [`CoreError::Format`] if the
+    /// entry is not valid. Nothing is written in any of those cases.
+    pub fn add_entry(&mut self, entry: &Entry) -> Result<u64, CoreError> {
+        self.check()?;
+        if !self.known_blocks.contains(&entry.block_offset) {
+            return Err(CoreError::EntryWithoutBlock {
+                block_offset: entry.block_offset,
+            });
+        }
+        if self.committed_entries + self.pending_count >= MAX_COMMITTED_ENTRIES {
+            return Err(CoreError::TooManyEntries);
+        }
+        let payload = entry.encode()?;
+        let offset = self.offset;
+        let frame = encode_frame(ItemType::Entry.to_u8(), 0, offset, &payload);
+        if let Err(err) = self.file.write_all(&frame) {
+            self.poisoned = true;
+            return Err(err.into());
+        }
+        self.commit_hasher.update(&frame);
+        self.pending_first.get_or_insert(offset);
+        self.pending_count += 1;
+        self.offset += frame.len() as u64;
+        Ok(offset)
+    }
+
+    /// Makes everything added since the last commit durable.
+    ///
+    /// # Errors
+    ///
+    /// [`CoreError::Io`], which poisons the writer.
+    pub fn commit(&mut self) -> Result<Commit, CoreError> {
+        self.finish_commit(false)
+    }
+
+    /// Commits, and seals the pack. Nothing may be appended afterwards.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::commit`].
+    pub fn seal(&mut self) -> Result<Commit, CoreError> {
+        self.finish_commit(true)
+    }
+
+    fn finish_commit(&mut self, sealed: bool) -> Result<Commit, CoreError> {
+        self.check()?;
+        // Barrier 1: every block and entry is durable before the commit
+        // record exists.
+        if let Err(err) = self.sync_current() {
+            self.poisoned = true;
+            return Err(err.into());
+        }
+        let offset = self.offset;
+        let record = CommitRecord {
+            sequence: self.sequence + 1,
+            first_entry_offset: self.pending_first.unwrap_or(0),
+            entry_count: u32::try_from(self.pending_count).expect("bounded by the entry cap"),
+            flags: if sealed { COMMIT_FLAG_SEALED } else { 0 },
+            commit_checksum: *self.commit_hasher.finalize().as_bytes(),
+        };
+        let frame = encode_frame(ItemType::CommitRecord.to_u8(), 0, offset, &record.encode());
+        if let Err(err) = self.file.write_all(&frame) {
+            self.poisoned = true;
+            return Err(err.into());
+        }
+        // Barrier 2: the commit record itself.
+        if let Err(err) = self.sync_current() {
+            self.poisoned = true;
+            return Err(err.into());
+        }
+        let commit = Commit {
+            sequence: record.sequence,
+            offset,
+            entries: record.entry_count,
+            sealed,
+        };
+        self.sequence = record.sequence;
+        self.committed_entries += self.pending_count;
+        self.pending_count = 0;
+        self.pending_first = None;
+        self.commit_hasher = blake3::Hasher::new();
+        self.sealed = sealed;
+        self.offset += frame.len() as u64;
+        Ok(commit)
+    }
+
+    fn check(&self) -> Result<(), CoreError> {
+        if self.poisoned {
+            Err(CoreError::WriterPoisoned)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn write(&mut self, bytes: &[u8]) -> Result<(), CoreError> {
+        if let Err(err) = self.file.write_all(bytes) {
+            self.poisoned = true;
+            return Err(err.into());
+        }
+        Ok(())
+    }
+
+    /// Empties the buffer into the file and flushes the file to durable
+    /// storage.
+    fn sync_current(&mut self) -> io::Result<()> {
+        self.file.flush()?;
+        durable_sync(self.file.get_ref())
+    }
+
+    /// [`sync_current`], then the containing directory.
+    fn sync(&mut self, path: &Path) -> Result<(), CoreError> {
+        if let Err(err) = self.sync_current() {
+            self.poisoned = true;
+            return Err(err.into());
+        }
+        if let Err(err) = sync_parent_dir(path) {
+            self.poisoned = true;
+            return Err(err.into());
+        }
+        Ok(())
+    }
+}
