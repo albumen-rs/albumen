@@ -1,0 +1,33 @@
+# Rust build output
+/target/
+**/target/
+
+# cargo-fuzz output
+/fuzz/corpus/
+/fuzz/artifacts/
+/fuzz/coverage/
+/fuzz/target/
+Cargo.lock.orig
+
+# Desktop app (Phase 3)
+/app/node_modules/
+/app/dist/
+/app/src-tauri/target/
+/app/src-tauri/gen/
+
+# Local index and generated data
+*.sqlite
+*.sqlite-journal
+*.sqlite-wal
+*.sqlite-shm
+*.webp
+# Note: *.mva is NOT ignored on purpose: test vectors under spec/test-vectors/
+# are committed. Never put a pack of real photos there.
+
+# Editors and operating systems
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+Desktop.ini

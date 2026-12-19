@@ -1,0 +1,5 @@
+# Keep line endings identical on every platform: the format is byte-exact,
+# so test vectors must not be rewritten by Git.
+* text=auto eol=lf
+*.mva binary
+*.bin binary

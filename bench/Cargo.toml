@@ -1,0 +1,12 @@
+[package]
+name = "albumen-bench"
+description = "Benchmark harness for Albumen codecs. Placeholder."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]

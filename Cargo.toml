@@ -1,0 +1,33 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/albumen-format",
+    "crates/albumen-codecs",
+    "crates/albumen-core",
+    "crates/albumen-cli",
+    "bench",
+]
+# `fuzz/` is excluded on purpose: cargo-fuzz needs a nightly toolchain and
+# its own lockfile. Run it with `cargo +nightly fuzz run <target>`.
+exclude = ["fuzz"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2021"
+rust-version = "1.85"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/albumen-rs/albumen"
+authors = ["Albumen contributors"]
+
+[workspace.dependencies]
+albumen-format = { path = "crates/albumen-format" }
+albumen-core = { path = "crates/albumen-core" }
+
+blake3 = "1.8"
+clap = { version = "4.6", features = ["derive"] }
+thiserror = "2.0"
+zstd = "0.14"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

@@ -1,0 +1,30 @@
+[package]
+name = "albumen-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+
+[dependencies.albumen-format]
+path = "../crates/albumen-format"
+
+[dependencies.albumen-codecs]
+path = "../crates/albumen-codecs"
+
+# License of the only dependency, from crates.io metadata for libfuzzer-sys
+# 0.4.13: `(MIT OR Apache-2.0) AND NCSA`. Re-verify when fuzzing starts.
+# This crate is not part of the workspace, is never built by CI, and never
+# ships.
+
+[[bin]]
+name = "block_header"
+path = "targets/block_header.rs"
+test = false
+doc = false
+bench = false

@@ -1,0 +1,84 @@
+# Architecture
+
+Albumen keeps photographs safe by keeping the original bytes and treating
+everything else as rebuildable. This document describes the crates and the
+flow of data through them. Status: pre-alpha, most of it is stubs.
+
+```
+             original files
+                   │
+                   ▼
+        albumen-core  ── ingest, dedupe, verify, recover
+          │          │
+          ▼          ▼
+  albumen-codecs  albumen-format      ◄── .mva container, no codecs
+   Stored, Zstd       │
+   Lepton (stub)      ▼
+                 .mva pack
+```
+
+## Layers
+
+| Crate            | Responsibility                                                    | Depends on                          |
+| ---------------- | ----------------------------------------------------------------- | ----------------------------------- |
+| `albumen-format` | On-disk layout: constants, codec ID registry, block header. No codecs. | `blake3`, `thiserror`               |
+| `albumen-codecs` | One module per codec. Transforms bytes, knows nothing about packs. | `albumen-format`, `zstd`, `thiserror` |
+| `albumen-core`   | Pack-level operations: ingest, dedupe, verify, recover.           | `albumen-format`, `albumen-codecs`, `blake3` |
+| `albumen-cli`    | `albumen` binary: `pack`, `unpack`, `verify`, `report`, `version`. | `albumen-core`, `albumen-format`, `clap` |
+| `albumen-bench`  | Benchmark harness (placeholder).                                  | none yet                            |
+| `app/`           | Tauri + React desktop shell (placeholder, Phase 3).               | none yet                            |
+
+Dependencies only point downwards. `albumen-format` must stay free of codec
+code so that reading a container never requires a decoder.
+
+## The one invariant
+
+**Decoding reconstructs the original file bit-for-bit.** Every original
+BLAKE3 hash recorded at ingest time must match the hash of the bytes that come
+back out. All of the following follow from it:
+
+- Codecs are lossless or refuse the input. There is no "close enough".
+- A codec that cannot handle a file falls back to `Stored` (bytes unchanged).
+- `verify` means: decode, hash with BLAKE3, compare with the recorded hash.
+- A round-trip mismatch is treated as critical data loss (see the org
+  `SECURITY.md`).
+
+## What is stored and what is derived
+
+| Data                | Stored in the pack? | Notes                                            |
+| ------------------- | ------------------- | ------------------------------------------------ |
+| Original bytes      | Yes                 | Losslessly re-encoded, never altered             |
+| Original name, size, timestamps | Yes      | Entry table                                      |
+| Original BLAKE3     | Yes                 | The proof that a decode is correct               |
+| Codec ID and params | Yes                 | Per entry                                        |
+| Thumbnails (WebP)   | Thumbnail region    | Derived. Can be deleted and rebuilt              |
+| SQLite index        | No, separate file   | Derived. Can be deleted and rebuilt from the pack |
+
+## Trust model
+
+A `.mva` file is untrusted input. It may be truncated, bit-flipped, or written
+by an attacker. Decoders must answer malformed input with an error, never a
+panic, a hang, or unbounded allocation. All workspace crates use
+`#![forbid(unsafe_code)]`. Untrusted declared sizes are never used as
+allocation sizes without a bound.
+
+## Safety model
+
+- Ingest never modifies or deletes the input files.
+- Packs are append-only. Writes go to a new block; existing blocks are not
+  rewritten.
+- The index is a cache. Deleting it loses nothing.
+- Recovery scans for block magic, so intact blocks in a damaged pack can still
+  be found and extracted (see `spec/SPEC.md`).
+
+## Build and quality gates
+
+`cargo build`, `cargo test --workspace`, `cargo fmt --check`,
+`cargo clippy --workspace --all-targets -- -D warnings`, `cargo deny check`,
+and `cargo audit`. CI runs all of them on Linux, Windows, and macOS.
+
+## References
+
+- `spec/SPEC.md`: the on-disk format.
+- `docs/adr/`: architecture decision records.
+- Org-wide policies: <https://github.com/albumen-rs/.github>.

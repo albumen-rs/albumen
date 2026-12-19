@@ -1,0 +1,18 @@
+version: 2
+updates:
+  # Rust dependencies. Cargo.lock is committed, so every bump is a lockfile
+  # change reviewed as a pull request.
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      rust-dependencies:
+        patterns: ["*"]
+    open-pull-requests-limit: 5
+
+  # GitHub Actions used by CI.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
