@@ -34,6 +34,15 @@ pub enum NotWritable {
     /// The log is damaged. A writer must not append to it.
     #[error("the pack is damaged and cannot be written to: {0}")]
     Damaged(#[from] albumen_format::FormatError),
+    /// The log is damaged and an intact frame follows the damage, so
+    /// writing could lose committed data. The pack was not modified.
+    #[error("the pack is damaged at {damage}, and an intact frame follows at offset {next_valid}. It was not modified. Run `albumen recover` to extract what follows the damage.")]
+    NeedsRecovery {
+        /// What is wrong with the first bad frame.
+        damage: albumen_format::FormatError,
+        /// Offset of the first intact frame after the damage.
+        next_valid: u64,
+    },
 }
 
 /// Errors reported by archive operations.

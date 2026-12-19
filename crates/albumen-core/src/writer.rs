@@ -7,7 +7,7 @@
 use std::collections::HashSet;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Seek, SeekFrom, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use albumen_format::constants::{
     MAX_BLOCK_PAYLOAD_LEN, MAX_CODEC_PARAMS_LEN, MAX_COMMITTED_ENTRIES,
@@ -57,6 +57,9 @@ pub struct PackWriter {
     /// Set when a flush on this volume had to fall back from the full flush
     /// to a plain `fsync`. The error is the one the full flush returned.
     reduced_durability: Option<io::Error>,
+    /// Set when this open removed a torn tail: where the removed bytes
+    /// were saved.
+    rescued_tail: Option<PathBuf>,
 }
 
 impl PackWriter {
@@ -85,6 +88,7 @@ impl PackWriter {
             sealed: false,
             poisoned: false,
             reduced_durability: None,
+            rescued_tail: None,
         };
         let header = FileHeader::new().encode();
         writer.write(&header)?;
@@ -95,39 +99,76 @@ impl PackWriter {
 
     /// Opens an existing pack for appending.
     ///
-    /// Walks the whole log first. Refuses a pack that is sealed, that sets a
-    /// header flag, or that is damaged anywhere.
+    /// Walks the whole log first, and refuses a pack that is sealed or that
+    /// sets a header flag.
     ///
-    /// If the log ends in frames that were never committed, from a commit
-    /// that was interrupted, they are removed: the file is cut back to the
-    /// end of the last validated commit record and flushed. Only bytes that
-    /// no commit ever covered are removed.
+    /// # Torn tails
+    ///
+    /// If the log ends in frames that no commit record covers, they are
+    /// removed before anything is appended, and only under these rules:
+    ///
+    /// 1. **Only a torn tail is removed.** If the walk found damage, the
+    ///    bytes after it are searched for an intact frame. If there is one,
+    ///    committed data may follow the damage, so the pack is refused with
+    ///    [`NotWritable::NeedsRecovery`] and the file is not touched.
+    /// 2. **The removed bytes are saved first**, to `<pack>.torn-<offset>`
+    ///    beside the pack, flushed to disk. The blocks of an interrupted
+    ///    import are sometimes the only copy of a photo.
+    /// 3. **The cut is flushed before anything is appended.**
+    ///
+    /// Nothing that a commit ever covered is removed.
     ///
     /// # Errors
     ///
     /// [`CoreError::NotWritable`], [`CoreError::Format`] for the file
     /// header, or [`CoreError::Io`].
     pub fn open(path: impl AsRef<Path>) -> Result<Self, CoreError> {
-        let mut file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(path.as_ref())?;
+        let path = path.as_ref();
+        let mut file = OpenOptions::new().read(true).write(true).open(path)?;
         let replay = PackReader::new(&mut file)?.read_to_end()?;
-        if let Some(err) = replay.damage {
-            return Err(NotWritable::Damaged(err).into());
+        if !replay.header.is_writable() {
+            return Err(NotWritable::ReadOnlyFlags(replay.header.flags).into());
         }
         if replay.sealed {
             return Err(NotWritable::Sealed.into());
         }
-        if !replay.header.is_writable() {
-            return Err(NotWritable::ReadOnlyFlags(replay.header.flags).into());
-        }
+
         let committed_end = replay.committed_end;
-        if file.metadata()?.len() > committed_end || !replay.pending.is_empty() {
-            file.set_len(committed_end)?;
-            durable_sync(&file)?;
-        }
+        let file_len = file.metadata()?.len();
+        let has_tail = file_len > committed_end;
+        let torn_tail = if has_tail {
+            match replay.damage {
+                None => true,
+                Some(damage) => {
+                    // Damage inside the tail. Remove the tail only if
+                    // nothing intact follows the damage: intact frames
+                    // there may be committed data.
+                    let from = damage.offset().ok_or(NotWritable::Damaged(damage))?;
+                    // The first reader left the file at its end. Rewind
+                    // before reading its header again.
+                    file.rewind()?;
+                    match PackReader::new(&mut file)?.first_valid_frame_after(from)? {
+                        Some(next_valid) => {
+                            return Err(NotWritable::NeedsRecovery { damage, next_valid }.into());
+                        }
+                        None => true,
+                    }
+                }
+            }
+        } else {
+            false
+        };
+
+        let (rescued_tail, reduced) = if torn_tail {
+            let (sidecar, reduced) = rescue_tail(&mut file, path, committed_end, file_len)?;
+            (Some(sidecar), reduced)
+        } else {
+            (None, None)
+        };
+        // Copying the tail out moved the file's position. Nothing may be
+        // appended anywhere but at the end of the last validated commit.
         file.seek(SeekFrom::Start(committed_end))?;
+
         let known_blocks = replay
             .entries
             .iter()
@@ -144,7 +185,8 @@ impl PackWriter {
             known_blocks,
             sealed: false,
             poisoned: false,
-            reduced_durability: None,
+            reduced_durability: reduced,
+            rescued_tail,
         })
     }
 
@@ -173,6 +215,17 @@ impl PackWriter {
     #[must_use]
     pub fn reduced_durability(&self) -> Option<&io::Error> {
         self.reduced_durability.as_ref()
+    }
+
+    /// Where the bytes of a torn tail were saved when this pack was opened,
+    /// if any were removed.
+    ///
+    /// A caller **must** tell the user: the file holds the blocks and entries
+    /// of a commit that was interrupted, which may be the only copy of
+    /// photos from an import that did not finish.
+    #[must_use]
+    pub fn rescued_tail(&self) -> Option<&Path> {
+        self.rescued_tail.as_deref()
     }
 
     /// Adds a block holding one original, encoded by `codec`, and returns
@@ -386,4 +439,52 @@ impl PackWriter {
     fn note_reduced(&mut self, cause: io::Error) {
         self.reduced_durability.get_or_insert(cause);
     }
+}
+
+/// Saves the bytes of a torn tail, then cuts the file back to `cut`.
+///
+/// The tail, from `cut` to the end of the file, is copied to
+/// `<path>.torn-<cut>` and flushed, and the directory is flushed, **before**
+/// the file is cut. If the copy fails, the file is left exactly as it was.
+/// The cut itself is flushed before this returns, so nothing is appended
+/// until it is durable. A flush that had to fall back is returned, not
+/// hidden.
+fn rescue_tail(
+    file: &mut File,
+    path: &Path,
+    cut: u64,
+    file_len: u64,
+) -> Result<(PathBuf, Option<io::Error>), CoreError> {
+    let tail_len = file_len - cut;
+    let mut name = path
+        .file_name()
+        .ok_or_else(|| CoreError::Io(io::Error::other("the pack path has no file name")))?
+        .to_os_string();
+    name.push(format!(".torn-{cut}"));
+    let sidecar = path.with_file_name(name);
+
+    // Never overwrite an earlier rescue.
+    let target = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&sidecar)?;
+    let mut target = io::BufWriter::new(target);
+    file.seek(SeekFrom::Start(cut))?;
+    let copied = io::copy(file, &mut target)?;
+    if copied != tail_len {
+        return Err(CoreError::Io(io::Error::other(format!(
+            "copied {copied} bytes of the torn tail, expected {tail_len}"
+        ))));
+    }
+    target.flush()?;
+    durable_sync(target.get_ref())?;
+    sync_parent_dir(&sidecar)?;
+
+    // Only now, with the tail safe on disk, is the file cut.
+    file.set_len(cut)?;
+    let reduced = match durable_sync(file)? {
+        Durability::Full => None,
+        Durability::Reduced { cause } => Some(cause),
+    };
+    Ok((sidecar, reduced))
 }

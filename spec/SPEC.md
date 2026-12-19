@@ -11,9 +11,12 @@ layout decided in [ADR 0002](../docs/adr/0002-file-layout.md). The structures
 and the in-memory replay are implemented in `crates/albumen-format`; the
 two-barrier writer and a streaming reader are implemented in
 `crates/albumen-core`. The readers are tested against truncation at every
-byte and every bit flip. Not implemented yet: the recovery scan, the
-`--ignore-critical` override, and showing the reduced-durability warning in
-the CLI and the report (the writer already records it).
+byte and every bit flip. The writer saves a torn tail before cutting it and
+refuses to cut when an intact frame follows the damage. Not implemented yet:
+the recovery procedure as a whole (only the intact-frame search that
+reopening needs), the `--ignore-critical` override, and telling the user in
+the CLI and the report about a reduced-durability warning or a saved torn
+tail (the writer already records both).
 
 Where this document and an ADR disagree, this document wins for the bytes and
 the ADR explains why. Words in **bold** such as **must** and **must not**
@@ -208,16 +211,33 @@ exists. The second makes the commit itself durable.
 #### Reopening a pack
 
 Before appending to an existing pack, a writer **must** walk its whole log.
-It **must** refuse to write if the walk finds damage anywhere, if the pack is
-sealed, or if the file header sets any flag.
+It **must** refuse to write if the pack is sealed or if the file header sets
+any flag.
 
-If the log ends in frames that no commit record covers, from a commit that
-was interrupted, the writer **must** remove them before appending: it cuts
-the file back to the end of the last validated commit record and flushes.
-Only bytes that no commit ever covered are removed, so nothing durable is
-lost. A writer **must not** append behind such frames: the next commit's
-checksum and entry count would then disagree with the frames before it, and
-the commit could never be validated.
+A **torn tail** is frames at the end of the log that no commit record covers,
+left by a commit that was interrupted. A writer **must not** append behind a
+torn tail: the next commit's checksum and entry count would then disagree
+with the frames before it, and the commit could never be validated. So the
+tail is removed first, under three rules. Each exists because cutting a file
+is the one operation in this format that can destroy committed photographs.
+
+1. **Only a torn tail is removed.** The walk stops at the first damaged
+   frame. If it found damage, the bytes after it **must** be searched for an
+   intact frame, meaning a frame that is whole and valid at its true offset.
+   If there is one, committed data may follow the damage, and truncating
+   there would delete it. The writer **must** then refuse, leave the file
+   exactly as it is, and point the user at the recovery procedure (section
+   10). The tail may be removed only when nothing intact follows the damage.
+2. **The removed bytes are saved before the cut.** They **must** be copied to
+   a sidecar file named `<pack>.torn-<offset>`, where `<offset>` is where the
+   cut was made, and flushed to disk, before the pack is touched. The blocks
+   of an interrupted import are sometimes the only copy of a photograph. If
+   the sidecar cannot be written, the pack **must not** be cut. The user
+   **must** be told where the tail was saved.
+3. **The cut is flushed before anything is appended.** The truncation is
+   made durable first. A new commit is written only after that.
+
+Nothing that a commit ever covered is removed.
 
 What a flush **must** be, per platform:
 

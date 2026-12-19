@@ -387,11 +387,14 @@ fn a_damaged_pack_refuses_a_writer_and_is_left_alone() {
     let before = fs::read(&path).expect("read");
 
     match PackWriter::open(&path) {
-        Err(CoreError::NotWritable(NotWritable::Damaged(err))) => {
-            assert_eq!(err.offset(), Some((at as u64) - 46));
+        // The damaged block's own entry follows it intact, so this is not a
+        // torn tail: the writer refuses and points at recovery.
+        Err(CoreError::NotWritable(NotWritable::NeedsRecovery { damage, next_valid })) => {
+            assert_eq!(damage.offset(), Some((at as u64) - 46));
+            assert!(next_valid > (at as u64) - 46);
         }
         Ok(_) => panic!("a damaged pack must not be opened for writing"),
-        Err(other) => panic!("expected a damaged refusal, got {other}"),
+        Err(other) => panic!("expected a refusal that points to recover, got {other}"),
     }
     assert_eq!(
         fs::read(&path).expect("read"),
@@ -556,4 +559,281 @@ fn a_pack_that_is_not_a_pack_is_refused() {
         PackReader::open(dir.pack("missing")),
         Err(CoreError::Io(_))
     ));
+}
+
+/// A pack with `count` commits, each one block and one entry. Returns its
+/// path, its bytes, and each commit's block offset.
+fn n_commit_pack(dir: &TempDir, count: usize) -> (PathBuf, Vec<u8>, Vec<u64>) {
+    let path = dir.pack("n-commits");
+    let mut writer = PackWriter::create(&path).expect("create");
+    let mut blocks = Vec::new();
+    for i in 0..count {
+        let original = format!("original number {i}, long enough to damage");
+        blocks.push(add_one(
+            &mut writer,
+            CodecId::Stored,
+            format!("2024/set-{i}/photo.jpg").as_bytes(),
+            original.as_bytes(),
+        ));
+        writer.commit().expect("commit");
+    }
+    drop(writer);
+    let bytes = fs::read(&path).expect("read");
+    (path, bytes, blocks)
+}
+
+fn files_in(dir: &TempDir) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(&dir.0)
+        .expect("read dir")
+        .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn damage_with_intact_frames_after_it_refuses_the_writer_and_leaves_the_file() {
+    let dir = TempDir::new("damage-mid-pack");
+    let (path, mut bytes, blocks) = n_commit_pack(&dir, 3);
+    // Damage the first commit's block. Two whole valid commits follow it.
+    let at = blocks[0] as usize + FRAME_HEADER_SIZE + 12;
+    bytes[at] ^= 0x10;
+    fs::write(&path, &bytes).expect("write");
+
+    match PackWriter::open(&path) {
+        Err(CoreError::NotWritable(NotWritable::NeedsRecovery { damage, next_valid })) => {
+            assert_eq!(damage.offset(), Some(blocks[0]));
+            assert!(next_valid > blocks[0], "an intact frame follows the damage");
+            assert!(
+                next_valid < bytes.len() as u64,
+                "the intact frame lies inside the file"
+            );
+        }
+        Err(CoreError::NotWritable(NotWritable::Damaged(err))) => {
+            panic!("a pack with intact frames after the damage must point to recover, not report plain damage: {err}")
+        }
+        Ok(_) => panic!("a damaged pack must not be opened for writing"),
+        Err(other) => panic!("expected a refusal that points to recover, got {other}"),
+    }
+    assert_eq!(
+        fs::read(&path).expect("read"),
+        bytes,
+        "the file must not be touched"
+    );
+    assert_eq!(
+        files_in(&dir),
+        vec!["n-commits.mva"],
+        "nothing is saved or created"
+    );
+}
+
+#[test]
+fn a_torn_tail_is_saved_before_it_is_cut() {
+    let dir = TempDir::new("torn-saved");
+    let path = dir.pack("torn");
+    let mut writer = PackWriter::create(&path).expect("create");
+    add_one(
+        &mut writer,
+        CodecId::Stored,
+        b"kept.jpg",
+        b"committed original",
+    );
+    writer.commit().expect("commit");
+    let committed_len = writer.offset();
+    add_one(
+        &mut writer,
+        CodecId::Stored,
+        b"mid-import.jpg",
+        b"the only copy of this photo",
+    );
+    drop(writer);
+    let with_tail = fs::read(&path).expect("read");
+    let tail = with_tail[committed_len as usize..].to_vec();
+    assert!(!tail.is_empty());
+
+    let writer = PackWriter::open(&path).expect("open");
+    let sidecar = writer
+        .rescued_tail()
+        .expect("the tail was rescued")
+        .to_path_buf();
+    assert_eq!(
+        sidecar.file_name().and_then(|n| n.to_str()),
+        Some(format!("torn.mva.torn-{committed_len}").as_str())
+    );
+    // The saved bytes are exactly the removed ones, and only the tail is gone.
+    assert_eq!(fs::read(&sidecar).expect("read sidecar"), tail);
+    assert_eq!(
+        fs::read(&path).expect("read"),
+        with_tail[..committed_len as usize]
+    );
+    assert_eq!(
+        files_in(&dir),
+        vec![
+            "torn.mva".to_string(),
+            format!("torn.mva.torn-{committed_len}")
+        ]
+    );
+}
+
+#[test]
+fn a_damaged_torn_tail_with_nothing_intact_after_it_is_still_removed() {
+    let dir = TempDir::new("torn-damaged");
+    let path = dir.pack("torn-damaged");
+    let mut writer = PackWriter::create(&path).expect("create");
+    add_one(
+        &mut writer,
+        CodecId::Stored,
+        b"kept.jpg",
+        b"committed original",
+    );
+    writer.commit().expect("commit");
+    let committed_len = writer.offset();
+    add_one(
+        &mut writer,
+        CodecId::Stored,
+        b"lost.jpg",
+        b"never committed, and then damaged",
+    );
+    drop(writer);
+    // Damage the very last frame's checksum, so nothing intact follows.
+    let mut bytes = fs::read(&path).expect("read");
+    let last = bytes.len() - 1;
+    bytes[last] ^= 0x01;
+    fs::write(&path, &bytes).expect("write");
+
+    let writer =
+        PackWriter::open(&path).expect("a torn tail with nothing intact after it is removed");
+    assert!(writer.rescued_tail().is_some());
+    assert_eq!(fs::metadata(&path).expect("len").len(), committed_len);
+    assert_eq!(read_all(&path).commits, 1);
+}
+
+#[test]
+fn a_damaged_torn_tail_with_an_intact_frame_after_it_is_refused() {
+    let dir = TempDir::new("torn-damaged-intact");
+    let path = dir.pack("torn-refused");
+    let mut writer = PackWriter::create(&path).expect("create");
+    add_one(
+        &mut writer,
+        CodecId::Stored,
+        b"kept.jpg",
+        b"committed original",
+    );
+    writer.commit().expect("commit");
+    let block = writer
+        .add_block(CodecId::Stored, &[], b"uncommitted block")
+        .expect("block");
+    writer
+        .add_entry(&entry_for(
+            block,
+            CodecId::Stored,
+            b"lost.jpg",
+            b"uncommitted block",
+        ))
+        .expect("entry");
+    drop(writer);
+    // Damage the uncommitted block. Its entry, intact, follows it.
+    let mut bytes = fs::read(&path).expect("read");
+    bytes[block as usize + FRAME_HEADER_SIZE + 3] ^= 0x80;
+    fs::write(&path, &bytes).expect("write");
+
+    assert!(matches!(
+        PackWriter::open(&path),
+        Err(CoreError::NotWritable(NotWritable::NeedsRecovery { .. }))
+    ));
+    assert_eq!(
+        fs::read(&path).expect("read"),
+        bytes,
+        "the file must not be touched"
+    );
+    assert_eq!(files_in(&dir), vec!["torn-refused.mva"]);
+}
+
+#[test]
+fn a_torn_tail_is_not_cut_if_it_cannot_be_saved() {
+    let dir = TempDir::new("torn-unsavable");
+    let path = dir.pack("torn-blocked");
+    let mut writer = PackWriter::create(&path).expect("create");
+    add_one(
+        &mut writer,
+        CodecId::Stored,
+        b"kept.jpg",
+        b"committed original",
+    );
+    writer.commit().expect("commit");
+    let committed_len = writer.offset();
+    add_one(
+        &mut writer,
+        CodecId::Stored,
+        b"lost.jpg",
+        b"never committed",
+    );
+    drop(writer);
+    let with_tail = fs::read(&path).expect("read");
+    // Occupy the sidecar's name, so the rescue cannot be written.
+    let taken = path.with_file_name(format!("torn-blocked.mva.torn-{committed_len}"));
+    fs::write(&taken, b"an earlier rescue").expect("write");
+
+    assert!(matches!(PackWriter::open(&path), Err(CoreError::Io(_))));
+    assert_eq!(
+        fs::read(&path).expect("read"),
+        with_tail,
+        "the tail must not be cut"
+    );
+    assert_eq!(fs::read(&taken).expect("read"), b"an earlier rescue");
+}
+
+#[test]
+fn the_scan_ignores_the_frames_of_a_pack_stored_inside_a_block() {
+    let dir = TempDir::new("nested");
+    let inner = dir.pack("inner");
+    let mut writer = PackWriter::create(&inner).expect("create");
+    add_one(
+        &mut writer,
+        CodecId::Stored,
+        b"inner.jpg",
+        b"an original inside the nested pack",
+    );
+    writer.commit().expect("commit");
+    drop(writer);
+    let inner = fs::read(&inner).expect("read");
+
+    // Store the whole inner pack as one block of an outer pack.
+    let outer = dir.pack("outer");
+    let mut writer = PackWriter::create(&outer).expect("create");
+    let block = writer
+        .add_block(CodecId::Stored, &[], &inner)
+        .expect("add the nested pack");
+    let outer_entry_offset = writer
+        .add_entry(&entry_for(block, CodecId::Stored, b"outer.jpg", &inner))
+        .expect("entry");
+    let commit = writer.commit().expect("commit");
+    drop(writer);
+
+    // The nested pack's first frame sits at the block's frame header, its
+    // codec ID and params length, and the nested file's header. Its frames
+    // are intact, but each stores an offset from inside the nested file, so
+    // none of them is valid where it lies.
+    let nested_first_frame = block + FRAME_HEADER_SIZE as u64 + 2 + 32;
+    let mut reader = PackReader::open(&outer).expect("open");
+    assert_eq!(
+        reader
+            .first_valid_frame_after(nested_first_frame)
+            .expect("scan"),
+        Some(outer_entry_offset),
+        "the scan must skip the nested pack's frames and find the outer pack's next frame"
+    );
+    // After that, the next intact frame is the outer pack's commit record.
+    assert_eq!(
+        reader
+            .first_valid_frame_after(outer_entry_offset + 1)
+            .expect("scan"),
+        Some(commit.offset)
+    );
+    // The scan leaves the reader's place in the log alone.
+    assert!(matches!(
+        reader.next_item().expect("next"),
+        Some(Item::Block { .. })
+    ));
+    assert_eq!(reader.read_to_end().expect("read to end").commits, 1);
 }

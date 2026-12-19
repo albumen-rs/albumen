@@ -11,7 +11,7 @@ use std::path::Path;
 use albumen_format::constants::MAX_CODEC_PARAMS_LEN;
 use albumen_format::{
     classify, frame_length, Block, CommitRecord, Entry, FileHeader, FormatError, ItemType, LogWalk,
-    Replay, TypeClass, FILE_HEADER_SIZE, FRAME_HEADER_SIZE,
+    Replay, TypeClass, FILE_HEADER_SIZE, FRAME_HEADER_SIZE, FRAME_MAGIC,
 };
 
 use crate::CoreError;
@@ -343,6 +343,90 @@ impl<R: Read + Seek> PackReader<R> {
             return Err(FormatError::BadPayloadChecksum { offset }.into());
         }
         Block::decode(&payload).map_err(CoreError::Format)
+    }
+
+    /// Searches forward from `from` for the first intact frame, and returns
+    /// its offset. `None` if there is none before the end of the file.
+    ///
+    /// A frame counts only if it is whole and valid **at its true offset**:
+    /// header checksum, stored offset, type, length cap, and payload
+    /// checksum all check out. The frame's own offset inside its header is
+    /// what rejects the frames of a pack nested inside a stored block.
+    ///
+    /// The reader's position in the log is left where it was.
+    ///
+    /// # Errors
+    ///
+    /// [`CoreError::Io`].
+    pub fn first_valid_frame_after(&mut self, from: u64) -> Result<Option<u64>, CoreError> {
+        let saved = self.pos;
+        let found = self.scan_for_valid_frame(from);
+        self.inner.seek(SeekFrom::Start(saved))?;
+        found
+    }
+
+    fn scan_for_valid_frame(&mut self, from: u64) -> Result<Option<u64>, CoreError> {
+        self.inner.seek(SeekFrom::Start(from))?;
+        let magic = FRAME_MAGIC;
+        let mut base = from;
+        // The last few bytes of one read are kept, so a magic that straddles
+        // two reads is still found.
+        let mut carry: Vec<u8> = Vec::new();
+        let mut buf = vec![0u8; CHUNK_LEN];
+        loop {
+            let got = fill(&mut self.inner, &mut buf)?;
+            if got == 0 {
+                return Ok(None);
+            }
+            let mut data = std::mem::take(&mut carry);
+            data.extend_from_slice(&buf[..got]);
+            let last_start = data.len().saturating_sub(magic.len()) + 1;
+            for i in 0..last_start {
+                if data[i..i + magic.len()] == magic {
+                    let at = base + i as u64;
+                    if self.frame_is_valid_at(at)? {
+                        return Ok(Some(at));
+                    }
+                    // The check moved the file; carry on where we were.
+                    self.inner
+                        .seek(SeekFrom::Start(base + (data.len() as u64)))?;
+                }
+            }
+            let keep = data.len().saturating_sub(magic.len() - 1);
+            carry = data.split_off(keep);
+            base += keep as u64;
+        }
+    }
+
+    /// Whether a whole, valid frame starts at `offset`. Leaves the file
+    /// positioned anywhere.
+    fn frame_is_valid_at(&mut self, offset: u64) -> Result<bool, CoreError> {
+        self.inner.seek(SeekFrom::Start(offset))?;
+        let mut header = [0u8; FRAME_HEADER_SIZE];
+        if fill(&mut self.inner, &mut header)? < FRAME_HEADER_SIZE {
+            return Ok(false);
+        }
+        let Ok(frame_len) = frame_length(&header, offset) else {
+            return Ok(false);
+        };
+        let payload_len = frame_len - FRAME_HEADER_SIZE - 32;
+        let mut hasher = blake3::Hasher::new();
+        let mut chunk = scratch(payload_len);
+        let mut remaining = payload_len;
+        while remaining > 0 {
+            let take = remaining.min(CHUNK_LEN);
+            let buf = &mut chunk[..take];
+            if fill(&mut self.inner, buf)? < take {
+                return Ok(false);
+            }
+            hasher.update(buf);
+            remaining -= take;
+        }
+        let mut checksum = [0u8; 32];
+        if fill(&mut self.inner, &mut checksum)? < 32 {
+            return Ok(false);
+        }
+        Ok(checksum == *hasher.finalize().as_bytes())
     }
 
     /// The error for a frame at `offset` that needs `needed` bytes and runs
