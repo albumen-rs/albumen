@@ -15,6 +15,15 @@ feature-depth = 1
 #   CC0-1.0, Unicode-3.0, Unicode-DFS-2016: permissive, used by blake3 and by
 #     the Unicode data inside clap's text wrapping.
 #   Zlib: permissive, accepted for future codec wrappers if needed.
+#
+# A crate may list several licenses joined by OR. The allow-list is satisfied
+# if ANY of them is allowed, which is correct: we then take the permissive one.
+# Known cases in this dependency graph:
+#   r-efi (via blake3 -> getrandom): `MIT OR Apache-2.0 OR LGPL-2.1-or-later`.
+#     We use it under MIT. It is linked only on UEFI targets.
+#   blake3: `CC0-1.0 OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception`.
+# A license joined by AND must be allowed on its own, so bundled sources are
+# still checked individually (zstd-sys: BSD-3-Clause AND BSD-2-Clause).
 [licenses]
 confidence-threshold = 0.8
 # Anything not in `allow` is denied, including every GPL, AGPL, and LGPL
