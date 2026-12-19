@@ -190,7 +190,7 @@ so:
 - An original larger than the target, such as a 300 MB RAW, gets a pack of
   its own.
 
-### Block (type 1)
+### Block (`0x81`)
 
 | Size   | Field        |
 | ------ | ------------ |
@@ -220,7 +220,7 @@ range above) whose payload lists several block frames, and old readers refuse
 it cleanly instead of showing a partial file. That is what the
 must-understand bit is for.
 
-### Entry (type 2)
+### Entry (`0x82`)
 
 | Size     | Field           | Notes                                            |
 | -------- | --------------- | ------------------------------------------------ |
@@ -268,7 +268,7 @@ rebuildable SQLite index. The pack holds only what is needed to give the
 original file back: its bytes, its name and path, its modified time, and its
 hash.
 
-### Commit record (type 3)
+### Commit record (`0x83`)
 
 | Size | Field            |
 | ---- | ---------------- |
