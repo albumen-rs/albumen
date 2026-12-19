@@ -48,13 +48,15 @@ any release.
 | Phase | Scope                                            | State            |
 | ----- | ------------------------------------------------ | ---------------- |
 | 1     | Benchmarks over a permissive photo corpus        | Not started      |
-| 2     | Format specification and CLI (`pack`, `unpack`, `verify`, `report`) | Skeleton only |
+| 2     | Format specification and CLI (`pack`, `unpack`, `verify`, `report`) | Format specified; structures and replay done; CLI still stubs |
 | 3     | Fuzzing and test vectors                        | Not started      |
 | 4     | Desktop app (Tauri + React)                     | Not started      |
 
-What works today: the block header, the codec ID registry, `Stored` and
-`Zstd` codecs, and `albumen version`. Every other subcommand prints
-`not implemented yet`.
+What works today: the on-disk structures (file header, frame, block, entry,
+commit record), an in-memory replay of a pack's log that is tested against
+truncation at every byte and every single bit flip, the `Stored` and `Zstd`
+codecs, and `albumen version`. The writer, the recovery scan, and every
+other subcommand are not implemented yet.
 
 ## Build
 

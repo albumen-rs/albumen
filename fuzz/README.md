@@ -11,10 +11,15 @@ Intended targets, one file per parser:
 
 | Target            | Parses                    | Property                                   |
 | ----------------- | ------------------------- | ------------------------------------------ |
-| `block_header`    | 49-byte block header      | never panics; rejects bad magic and IDs    |
-| `file_header`     | file header               | never panics on truncated input            |
-| `footer_index`    | footer and redundant index| never panics; bounds every offset          |
-| `zstd_decode`     | zstd frame                | never panics; output bounded by entry size |
+| `replay`          | a whole pack              | never panics or hangs                      |
+
+Other parsers (file header, frame, entry) are reached through `replay`. Add a
+target per parser only if a benchmark shows `replay` is too slow to reach
+them.
+
+The in-tree tests already cover two stronger oracles exhaustively for a small
+pack: truncation at every byte offset and every single bit flip. Fuzzing
+exists to reach multi-byte and structured damage that those cannot.
 
 Running, once it is set up:
 

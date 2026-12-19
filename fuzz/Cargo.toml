@@ -23,8 +23,8 @@ path = "../crates/albumen-codecs"
 # ships.
 
 [[bin]]
-name = "block_header"
-path = "targets/block_header.rs"
+name = "replay"
+path = "targets/replay.rs"
 test = false
 doc = false
 bench = false
