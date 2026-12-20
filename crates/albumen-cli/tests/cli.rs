@@ -229,10 +229,10 @@ fn a_damaged_pack_fails_verification_with_exit_status_one() {
     let pack = pack.to_str().expect("utf-8 path");
     assert_eq!(code(&run(&dir, &["pack", pack, photos])), 0);
 
-    let mut bytes = fs::read(&pack).expect("read");
+    let mut bytes = fs::read(pack).expect("read");
     // Somewhere inside the first block's data.
     bytes[80] ^= 0x01;
-    fs::write(&pack, &bytes).expect("write");
+    fs::write(pack, &bytes).expect("write");
 
     let output = run(&dir, &["verify", pack]);
     assert_eq!(code(&output), 1);

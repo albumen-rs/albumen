@@ -265,7 +265,7 @@ fn a_small_target_stops_the_pack_and_says_so() {
             let path = write(
                 &dir,
                 &format!("in/file{i}.bin"),
-                &noisy(10_000, 101 + 2 * u64::from(i)),
+                &noisy(10_000, 101 + 2 * i),
             );
             item(&path, &format!("file{i}.bin"))
         })
