@@ -8,9 +8,15 @@
 
 Status: **draft, format version 0.** Sections 4 to 6 and 9 to 10 describe the
 layout decided in [ADR 0002](../docs/adr/0002-file-layout.md). The structures
-and the in-memory replay are implemented in `crates/albumen-format` and
-tested against truncation at every byte and every bit flip. Not implemented
-yet: the two-barrier writer, file access, and the recovery scan.
+and the in-memory replay are implemented in `crates/albumen-format`; the
+two-barrier writer and a streaming reader are implemented in
+`crates/albumen-core`. The readers are tested against truncation at every
+byte and every bit flip. The writer saves a torn tail before cutting it and
+refuses to cut when an intact frame follows the damage. Not implemented yet:
+the recovery procedure as a whole (only the intact-frame search that
+reopening needs), the `--ignore-critical` override, and telling the user in
+the CLI and the report about a reduced-durability warning or a saved torn
+tail (the writer already records both).
 
 Where this document and an ADR disagree, this document wins for the bytes and
 the ADR explains why. Words in **bold** such as **must** and **must not**
@@ -169,8 +175,9 @@ read** stops the reader. A feature that merely adds information is safe to
 read and unsafe to extend.
 
 When a writer first creates a pack it flushes the file and then flushes the
-containing directory, so that the file's name cannot be lost on its own. On
-Windows a directory cannot be flushed; the writer does nothing there.
+containing directory, so that the file's name is durable along with its
+contents. On Windows a directory cannot be flushed: the writer does nothing
+there, and the name's durability is best-effort. See "What a flush must be".
 
 ### Pack size and entry count
 
@@ -201,13 +208,71 @@ could leave entry records on disk while the blocks they name are not. The
 first barrier makes every block and entry durable before the commit record
 exists. The second makes the commit itself durable.
 
+#### Reopening a pack
+
+Before appending to an existing pack, a writer **must** walk its whole log.
+It **must** refuse to write if the pack is sealed or if the file header sets
+any flag.
+
+A **torn tail** is frames at the end of the log that no commit record covers,
+left by a commit that was interrupted. A writer **must not** append behind a
+torn tail: the next commit's checksum and entry count would then disagree
+with the frames before it, and the commit could never be validated. So the
+tail is removed first, under three rules. Each exists because cutting a file
+is the one operation in this format that can destroy committed photographs.
+
+1. **Only a torn tail is removed.** The walk stops at the first damaged
+   frame. If it found damage, the bytes after it **must** be searched for an
+   intact frame, meaning a frame that is whole and valid at its true offset.
+   If there is one, committed data may follow the damage, and truncating
+   there would delete it. The writer **must** then refuse, leave the file
+   exactly as it is, and point the user at the recovery procedure (section
+   10). The tail may be removed only when nothing intact follows the damage.
+2. **The removed bytes are saved before the cut.** They **must** be copied to
+   a sidecar file named `<pack>.torn-<offset>`, where `<offset>` is where the
+   cut was made, and flushed to disk, before the pack is touched. The blocks
+   of an interrupted import are sometimes the only copy of a photograph. If
+   the sidecar cannot be written, the pack **must not** be cut. The user
+   **must** be told where the tail was saved.
+3. **The cut is flushed before anything is appended.** The truncation is
+   made durable first. A new commit is written only after that.
+
+Nothing that a commit ever covered is removed.
+
 What a flush **must** be, per platform:
 
-| Operating system | Call                                                                     |
-| ---------------- | ------------------------------------------------------------------------ |
-| Linux             | `fsync` on the file, and `fsync` on the containing directory after creating or renaming a file |
-| macOS             | `F_FULLFSYNC`. Plain `fsync` only empties a drive's write cache when the drive chooses to. |
-| Windows           | `FlushFileBuffers`                                                       |
+| Operating system | File                          | Directory of a new or renamed file                 |
+| ---------------- | ----------------------------- | -------------------------------------------------- |
+| Linux             | `fsync`                       | `fsync`                                            |
+| macOS             | `F_FULLFSYNC`, else `fsync`   | The same, with the same fallback                   |
+| Windows           | `FlushFileBuffers`            | Nothing. Best-effort, see below                    |
+
+On macOS, plain `fsync` only empties a drive's write cache when the drive
+chooses to, so `F_FULLFSYNC` is required. Rust's `File::sync_all` issues it
+on Apple targets.
+
+**Flushing a directory.** After creating or renaming a pack, a writer
+**must** flush its containing directory, so that the new file's name is
+durable along with its contents. Windows offers no way to flush a directory,
+so there a writer does nothing, and the durability of a new pack's name is
+**best-effort**: the operating system's own journaling usually keeps it, but
+the format makes no promise. A failure to flush a directory on a platform
+that can is an error.
+
+#### When the volume refuses the full flush
+
+Some volumes reject `F_FULLFSYNC`, typically exFAT and FAT USB drives and
+network shares, which is where many photo archives live. The standard
+library returns that error and does not fall back. This is the policy:
+
+1. A writer on macOS that gets an error from the full flush **must** fall
+   back to a plain `fsync`, and continue the commit.
+2. The fallback **must not be silent.** The writer records that this pack's
+   commits are less durable than the format promises, and why. Every tool
+   that writes or reports on the pack **must** show the user a warning that
+   says so: *reduced durability on this volume*. A commit is then only as
+   durable as plain `fsync` makes it, and the user is told.
+3. If the plain `fsync` also fails, the commit **must** fail.
 
 Some drives and USB bridges acknowledge these calls without persisting. No
 software can detect that. It is a limit of the format, not something the

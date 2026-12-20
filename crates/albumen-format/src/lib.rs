@@ -23,15 +23,16 @@ pub mod log;
 pub use block::Block;
 pub use commit::{CommitRecord, COMMIT_FLAG_SEALED};
 pub use constants::{
-    ItemType, TypeClass, COMMIT_RECORD_PAYLOAD_LEN, EXTENSION, FORMAT_VERSION, FRAME_HEADER_SIZE,
-    FRAME_MAGIC, FRAME_OVERHEAD, MAGIC, MAX_COMMITTED_ENTRIES, MAX_ENTRY_PAYLOAD_LEN, MAX_NAME_LEN,
+    classify, payload_cap, ItemType, TypeClass, COMMIT_RECORD_PAYLOAD_LEN, EXTENSION,
+    FILE_HEADER_SIZE, FORMAT_VERSION, FRAME_HEADER_SIZE, FRAME_MAGIC, FRAME_OVERHEAD, MAGIC,
+    MAX_CODEC_PARAMS_LEN, MAX_COMMITTED_ENTRIES, MAX_ENTRY_PAYLOAD_LEN, MAX_NAME_LEN,
     MUST_UNDERSTAND_BIT,
 };
 pub use entry::{Entry, NameEncoding, OptionalField};
 pub use error::FormatError;
 pub use file_header::{FileHeader, FILE_HEADER_FLAG_OPTIONAL_INDEX};
-pub use frame::{encode_frame, FrameHeader};
-pub use log::{replay, Replay};
+pub use frame::{encode_frame, encode_frame_header, FrameHeader};
+pub use log::{frame_length, replay, LogWalk, Replay};
 
 /// Identifier of the codec used to encode a block's payload.
 ///

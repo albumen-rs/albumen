@@ -53,10 +53,17 @@ any release.
 | 4     | Desktop app (Tauri + React)                     | Not started      |
 
 What works today: the on-disk structures (file header, frame, block, entry,
-commit record), an in-memory replay of a pack's log that is tested against
-truncation at every byte and every single bit flip, the `Stored` and `Zstd`
-codecs, and `albumen version`. The writer, the recovery scan, and every
-other subcommand are not implemented yet.
+commit record), a writer with the two-barrier commit, a streaming reader, and
+an in-memory replay of a pack's log. The readers are tested against
+truncation at every byte and every single bit flip. The `Stored` and `Zstd`
+codecs and `albumen version` work. The recovery scan, and every subcommand
+other than `version`, are not implemented yet.
+
+**Durability caveat:** on some volumes, typically exFAT and FAT USB drives
+and network shares, macOS refuses the full flush and Albumen falls back to a
+plain `fsync`. The writer records that and the tools must warn about it:
+*reduced durability on this volume*. On Windows a new pack's name is durable
+only on a best-effort basis, because Windows cannot flush a directory.
 
 ## Build
 

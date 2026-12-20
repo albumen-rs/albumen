@@ -13,3 +13,7 @@ publish = false
 albumen-format.workspace = true
 blake3.workspace = true
 thiserror.workspace = true
+
+# The fallback flush for volumes that refuse F_FULLFSYNC. See src/sync.rs.
+[target.'cfg(target_vendor = "apple")'.dependencies]
+rustix.workspace = true
