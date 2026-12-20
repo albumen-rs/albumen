@@ -25,10 +25,10 @@ pub use commit::{CommitRecord, COMMIT_FLAG_SEALED};
 pub use constants::{
     classify, payload_cap, ItemType, TypeClass, COMMIT_RECORD_PAYLOAD_LEN, EXTENSION,
     FILE_HEADER_SIZE, FORMAT_VERSION, FRAME_HEADER_SIZE, FRAME_MAGIC, FRAME_OVERHEAD, MAGIC,
-    MAX_CODEC_PARAMS_LEN, MAX_COMMITTED_ENTRIES, MAX_ENTRY_PAYLOAD_LEN, MAX_NAME_LEN,
-    MUST_UNDERSTAND_BIT,
+    MAX_BLOCK_PAYLOAD_LEN, MAX_CODEC_PARAMS_LEN, MAX_COMMITTED_ENTRIES, MAX_ENTRY_PAYLOAD_LEN,
+    MAX_NAME_LEN, MUST_UNDERSTAND_BIT,
 };
-pub use entry::{Entry, NameEncoding, OptionalField};
+pub use entry::{validate_name, Entry, NameEncoding, OptionalField};
 pub use error::FormatError;
 pub use file_header::{FileHeader, FILE_HEADER_FLAG_OPTIONAL_INDEX};
 pub use frame::{encode_frame, encode_frame_header, FrameHeader};

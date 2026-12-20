@@ -29,6 +29,7 @@ dependencies = [
 name = "albumen-core"
 version = "0.0.1"
 dependencies = [
+ "albumen-codecs",
  "albumen-format",
  "blake3",
  "rustix",

@@ -10,6 +10,7 @@ authors.workspace = true
 publish = false
 
 [dependencies]
+albumen-codecs.workspace = true
 albumen-format.workspace = true
 blake3.workspace = true
 thiserror.workspace = true
