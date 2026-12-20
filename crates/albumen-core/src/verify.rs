@@ -252,7 +252,9 @@ pub fn report(pack: &Path) -> Result<String, CoreError> {
         out.push_str("sealed:  yes, nothing may be appended\n");
     }
     match &verified.damage {
-        Some(damage) => out.push_str(&format!("damage:  {damage}\n")),
+        Some(damage) => out.push_str(&format!(
+            "damage:  {damage}. Run `albumen recover` to extract what follows it.\n"
+        )),
         None => out.push_str("damage:  none\n"),
     }
     let mut by_codec: Vec<(CodecId, usize)> = Vec::new();

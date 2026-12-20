@@ -1,8 +1,9 @@
 //! `albumen`: command-line interface for the `.mva` format.
 //!
 //! `pack` adds originals to a pack, `unpack` gives them back, `verify`
-//! checks that every entry still decodes to its recorded hash, and `report`
-//! describes a pack's health.
+//! checks that every entry still decodes to its recorded hash, `recover`
+//! extracts what it can from a damaged pack, and `report` describes a pack's
+//! health.
 //!
 //! Exit status: `0` when everything asked for succeeded, `1` when anything
 //! was skipped, failed, or did not verify, `2` for a command-line error.
@@ -55,6 +56,21 @@ enum Command {
         /// Pack to check.
         pack: PathBuf,
     },
+    /// Extract every original that can be recovered from a damaged pack.
+    ///
+    /// Writes only files that decode to their recorded hash. Files found
+    /// after the damage are marked: their commit could not be verified.
+    Recover {
+        /// Pack to read from.
+        pack: PathBuf,
+        /// Directory to write into.
+        out: PathBuf,
+        /// Skip frames of a kind this tool does not know, instead of
+        /// stopping. They may one day mean an entry was deleted, so deleted
+        /// entries could come back.
+        #[arg(long)]
+        ignore_critical: bool,
+    },
     /// Print a health report for a pack.
     Report {
         /// Pack to report on.
@@ -99,9 +115,19 @@ fn run(command: &Command) -> Result<ExitCode, albumen_core::CoreError> {
         } => run_pack(pack, inputs, *target_size),
         Command::Unpack { pack, out } => run_unpack(pack, out),
         Command::Verify { pack } => run_verify(pack),
+        Command::Recover {
+            pack,
+            out,
+            ignore_critical,
+        } => run_recover(pack, out, *ignore_critical),
         Command::Report { pack } => {
             print!("{}", report(pack)?);
-            Ok(ExitCode::SUCCESS)
+            // The text says NOT healthy; the exit status must agree.
+            Ok(if verify(pack)?.is_healthy() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            })
         }
         Command::Version => Ok(ExitCode::SUCCESS),
     }
@@ -183,6 +209,62 @@ fn run_unpack(pack: &Path, out: &Path) -> Result<ExitCode, albumen_core::CoreErr
     }
     Ok(
         if result.mismatched.is_empty() && result.failed.is_empty() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        },
+    )
+}
+
+fn run_recover(
+    pack: &Path,
+    out: &Path,
+    ignore_critical: bool,
+) -> Result<ExitCode, albumen_core::CoreError> {
+    let result =
+        albumen_core::recover(pack, out, albumen_core::RecoverOptions { ignore_critical })?;
+    println!(
+        "recover {}: {} files written to {}",
+        pack.display(),
+        result.written(),
+        out.display()
+    );
+    if let Some(damage) = &result.damage {
+        eprintln!("albumen: the log is damaged: {damage}");
+    }
+    if result.unverified() > 0 {
+        eprintln!(
+            "albumen: {} of the files written were found after the damage. Their commit could not be verified, but each matches its recorded BLAKE3 hash.",
+            result.unverified()
+        );
+        for entry in result
+            .entries
+            .iter()
+            .filter(|e| e.written.is_some() && !e.committed)
+        {
+            eprintln!("albumen:   {}, commit unverified", entry.name);
+        }
+    }
+    if let Some(at) = result.stopped_at_critical {
+        eprintln!(
+            "albumen: stopped at offset {at}: a frame of a kind this tool does not know. Nothing after it was reached. Run again with --ignore-critical to go past it, knowing that deleted entries may come back."
+        );
+    }
+    if result.skipped_critical > 0 {
+        eprintln!(
+            "albumen: skipped {} frames of a kind this tool does not know, as asked. Deleted or superseded entries may have come back.",
+            result.skipped_critical
+        );
+    }
+    for entry in result.entries.iter().filter(|e| e.written.is_none()) {
+        eprintln!(
+            "albumen: NOT recovered {}: {}",
+            entry.name,
+            entry.problem.as_deref().unwrap_or("unknown")
+        );
+    }
+    Ok(
+        if result.failed() == 0 && result.stopped_at_critical.is_none() {
             ExitCode::SUCCESS
         } else {
             ExitCode::FAILURE
