@@ -48,16 +48,28 @@ any release.
 | Phase | Scope                                            | State            |
 | ----- | ------------------------------------------------ | ---------------- |
 | 1     | Benchmarks over a permissive photo corpus        | Not started      |
-| 2     | Format specification and CLI (`pack`, `unpack`, `verify`, `report`) | Format specified; structures and replay done; CLI still stubs |
+| 2     | Format specification and CLI (`pack`, `unpack`, `verify`, `report`) | Working end to end; recovery pending |
 | 3     | Fuzzing and test vectors                        | Not started      |
 | 4     | Desktop app (Tauri + React)                     | Not started      |
 
-What works today: the on-disk structures (file header, frame, block, entry,
-commit record), a writer with the two-barrier commit, a streaming reader, and
-an in-memory replay of a pack's log. The readers are tested against
-truncation at every byte and every single bit flip. The `Stored` and `Zstd`
-codecs and `albumen version` work. The recovery scan, and every subcommand
-other than `version`, are not implemented yet.
+What works today, from the command line:
+
+| Command | What it does |
+| --- | --- |
+| `albumen pack <pack.mva> <files or directories>` | Adds originals. Never modifies the inputs. Skips a file whose BLAKE3 hash is already in the pack. |
+| `albumen verify <pack.mva>` | Decodes every entry and compares BLAKE3 and size with what was recorded. |
+| `albumen unpack <pack.mva> <dir>` | Writes every original back bit-for-bit under its stored path. Never overwrites a file. |
+| `albumen report <pack.mva>` | Prints a pack's health. |
+
+Underneath: the on-disk structures, a writer with the two-barrier commit, a
+streaming reader, and an in-memory replay. The readers are tested against
+truncation at every byte and every single bit flip. A round trip through
+real files, `pack` then `unpack`, is tested to give the same bytes back under
+the same names, including a Windows file name with an unpaired surrogate.
+
+Not implemented yet: the recovery procedure, `recover --ignore-critical`,
+format-aware codecs (Lepton for JPEG), thumbnails, the SQLite index, and the
+desktop app.
 
 **Durability caveat:** on some volumes, typically exFAT and FAT USB drives
 and network shares, macOS refuses the full flush and Albumen falls back to a
@@ -73,8 +85,19 @@ is installed automatically by `rustup`.
 ```sh
 cargo build
 cargo test
-cargo run -- version
+cargo run -- version   # any subcommand works: pack, unpack, verify, report
 ```
+
+Using the built binary:
+
+```sh
+cargo run -- pack photos.mva ~/Pictures/2024
+cargo run -- verify photos.mva
+cargo run -- unpack photos.mva ~/restored
+```
+
+The exit status is `0` only when everything asked for succeeded, and `1`
+when anything was skipped, failed, or did not verify.
 
 Quality gates, the same ones CI runs:
 

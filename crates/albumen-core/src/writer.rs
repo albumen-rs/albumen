@@ -196,6 +196,13 @@ impl PackWriter {
         self.committed_entries
     }
 
+    /// How many entries have been added since the last commit. They are not
+    /// durable until the next [`Self::commit`].
+    #[must_use]
+    pub fn pending_entries(&self) -> usize {
+        self.pending_count
+    }
+
     /// The file offset where the next frame will be written.
     #[must_use]
     pub fn offset(&self) -> u64 {

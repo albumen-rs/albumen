@@ -20,6 +20,7 @@ repository = "https://github.com/albumen-rs/albumen"
 authors = ["Albumen contributors"]
 
 [workspace.dependencies]
+albumen-codecs = { path = "crates/albumen-codecs" }
 albumen-format = { path = "crates/albumen-format" }
 albumen-core = { path = "crates/albumen-core" }
 

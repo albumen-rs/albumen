@@ -12,11 +12,12 @@ and the in-memory replay are implemented in `crates/albumen-format`; the
 two-barrier writer and a streaming reader are implemented in
 `crates/albumen-core`. The readers are tested against truncation at every
 byte and every bit flip. The writer saves a torn tail before cutting it and
-refuses to cut when an intact frame follows the damage. Not implemented yet:
-the recovery procedure as a whole (only the intact-frame search that
-reopening needs), the `--ignore-critical` override, and telling the user in
-the CLI and the report about a reduced-durability warning or a saved torn
-tail (the writer already records both).
+refuses to cut when an intact frame follows the damage. `pack`, `verify`, `unpack`,
+and `report` are implemented in the CLI, and it warns about reduced
+durability and says where a removed torn tail was saved. Not implemented
+yet: the recovery procedure as a whole (only the intact-frame search that
+reopening needs), the `--ignore-critical` override, format-aware codecs
+beyond zstd, thumbnails, and the index.
 
 Where this document and an ADR disagree, this document wins for the bytes and
 the ADR explains why. Words in **bold** such as **must** and **must not**
