@@ -136,6 +136,9 @@ fn push_lone_surrogate(out: &mut Vec<u8>, unit: u16) {
 ///
 /// [`NameError::InvalidPath`] if the path is absolute, has a root or a
 /// prefix, or contains `..` or is only `.`.
+///
+/// On macOS the file system refuses a name that is not valid UTF-8, so the
+/// raw encoding never arises there. It arises on Linux.
 pub fn path_to_name(path: &Path) -> Result<(Vec<u8>, NameEncoding), NameError> {
     use std::path::Component;
 

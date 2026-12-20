@@ -469,7 +469,9 @@ fn unpack_restores_the_modification_time() {
     );
 }
 
-#[cfg(unix)]
+// macOS refuses to create a file whose name is not valid UTF-8, so a raw
+// name cannot exist there. Linux is where this case is real.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_name_that_is_not_utf8_comes_back_exactly() {
     use std::ffi::OsString;
