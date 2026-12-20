@@ -48,7 +48,7 @@ any release.
 | Phase | Scope                                            | State            |
 | ----- | ------------------------------------------------ | ---------------- |
 | 1     | Benchmarks over a permissive photo corpus        | Not started      |
-| 2     | Format specification and CLI (`pack`, `unpack`, `verify`, `report`) | Working end to end; recovery pending |
+| 2     | Format specification and CLI (`pack`, `unpack`, `verify`, `recover`, `report`) | Working end to end |
 | 3     | Fuzzing and test vectors                        | Not started      |
 | 4     | Desktop app (Tauri + React)                     | Not started      |
 
@@ -59,7 +59,8 @@ What works today, from the command line:
 | `albumen pack <pack.mva> <files or directories>` | Adds originals. Never modifies the inputs. Skips a file whose BLAKE3 hash is already in the pack. |
 | `albumen verify <pack.mva>` | Decodes every entry and compares BLAKE3 and size with what was recorded. |
 | `albumen unpack <pack.mva> <dir>` | Writes every original back bit-for-bit under its stored path. Never overwrites a file. |
-| `albumen report <pack.mva>` | Prints a pack's health. |
+| `albumen report <pack.mva>` | Prints a pack's health. Exit status 1 if it is not healthy. |
+| `albumen recover <pack.mva> <dir>` | For a damaged pack. Writes every original it can prove: the committed ones, then what is found after the damage, marked *commit unverified*. `--ignore-critical` goes past frames of a kind this tool does not know. |
 
 Underneath: the on-disk structures, a writer with the two-barrier commit, a
 streaming reader, and an in-memory replay. The readers are tested against
@@ -67,9 +68,12 @@ truncation at every byte and every single bit flip. A round trip through
 real files, `pack` then `unpack`, is tested to give the same bytes back under
 the same names, including a Windows file name with an unpaired surrogate.
 
-Not implemented yet: the recovery procedure, `recover --ignore-critical`,
-format-aware codecs (Lepton for JPEG), thumbnails, the SQLite index, and the
-desktop app.
+Recovery never presents a file found after the damage as committed, and writes
+nothing that does not decode to its recorded hash. A pack is never repaired in
+place: recovery only reads it.
+
+Not implemented yet: format-aware codecs (Lepton for JPEG), thumbnails, the
+SQLite index, and the desktop app.
 
 **Durability caveat:** on some volumes, typically exFAT and FAT USB drives
 and network shares, macOS refuses the full flush and Albumen falls back to a
