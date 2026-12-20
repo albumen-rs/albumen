@@ -10,8 +10,8 @@ use std::path::Path;
 
 use albumen_format::constants::MAX_CODEC_PARAMS_LEN;
 use albumen_format::{
-    classify, frame_length, Block, CommitRecord, Entry, FileHeader, FormatError, ItemType, LogWalk,
-    Replay, TypeClass, FILE_HEADER_SIZE, FRAME_HEADER_SIZE, FRAME_MAGIC,
+    classify, frame_length, Block, CommitRecord, Entry, FileHeader, FormatError, FrameHeader,
+    ItemType, LogWalk, Replay, TypeClass, FILE_HEADER_SIZE, FRAME_HEADER_SIZE, FRAME_MAGIC,
 };
 
 use crate::CoreError;
@@ -57,6 +57,22 @@ pub enum Item {
         /// The type byte.
         item_type: u8,
     },
+}
+
+/// One frame read on its own, by [`PackReader::frame_at`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Frame {
+    /// File offset of the frame.
+    pub offset: u64,
+    /// The frame's validated header.
+    pub header: FrameHeader,
+    /// The frame's whole length.
+    pub frame_len: usize,
+    /// The payload. For a block, or a type this version does not define,
+    /// only the first bytes are kept.
+    pub payload: Vec<u8>,
+    /// Whether `payload` holds only the head of the payload.
+    pub payload_is_head_only: bool,
 }
 
 /// A reader over a pack.
@@ -359,13 +375,113 @@ impl<R: Read + Seek> PackReader<R> {
     ///
     /// [`CoreError::Io`].
     pub fn first_valid_frame_after(&mut self, from: u64) -> Result<Option<u64>, CoreError> {
+        self.scan(from, true)
+            .map(|found| found.map(|(header, _)| header.offset))
+    }
+
+    /// Searches forward from `from` for the first frame whose **header** is
+    /// valid at its true offset, and returns the header.
+    ///
+    /// Unlike [`Self::first_valid_frame_after`], this does not check the
+    /// type against the registry or the payload against its checksum. It is
+    /// for recovery, which must see a frame of an unknown critical type in
+    /// order to stop at it rather than skip it. A caller must check
+    /// [`FrameHeader::check_type_and_length`] and the payload itself.
+    ///
+    /// The reader's position in the log is left where it was.
+    ///
+    /// # Errors
+    ///
+    /// [`CoreError::Io`].
+    pub fn next_frame_header(&mut self, from: u64) -> Result<Option<FrameHeader>, CoreError> {
+        self.scan(from, false)
+            .map(|found| found.map(|(header, _)| header))
+    }
+
+    /// Reads the whole frame at `offset`, verifying it, without feeding it
+    /// to the walk.
+    ///
+    /// For a block, or a frame of a type this version does not define, the
+    /// payload's checksum is verified as it streams past and only its first
+    /// bytes are kept, so that a large block is never held in memory.
+    ///
+    /// The reader's position in the log is left where it was.
+    ///
+    /// # Errors
+    ///
+    /// [`CoreError::Format`] if no whole, valid frame starts at `offset`.
+    pub fn frame_at(&mut self, offset: u64) -> Result<Frame, CoreError> {
         let saved = self.pos;
-        let found = self.scan_for_valid_frame(from);
+        let found = self.read_frame_at(offset);
         self.inner.seek(SeekFrom::Start(saved))?;
         found
     }
 
-    fn scan_for_valid_frame(&mut self, from: u64) -> Result<Option<u64>, CoreError> {
+    fn read_frame_at(&mut self, offset: u64) -> Result<Frame, CoreError> {
+        self.inner.seek(SeekFrom::Start(offset))?;
+        let mut header = [0u8; FRAME_HEADER_SIZE];
+        if fill(&mut self.inner, &mut header)? < FRAME_HEADER_SIZE {
+            return Err(self.truncated(offset, FRAME_HEADER_SIZE).into());
+        }
+        let frame_header = FrameHeader::decode(&header, offset)?;
+        frame_header.check_type_and_length()?;
+        let frame_len = frame_length(&header, offset)?;
+        let payload_len = frame_len - FRAME_HEADER_SIZE - 32;
+        let keep_whole = matches!(
+            classify(frame_header.item_type),
+            TypeClass::Known(ItemType::Entry | ItemType::CommitRecord)
+        );
+
+        let mut hasher = blake3::Hasher::new();
+        let mut payload = Vec::new();
+        let mut chunk = scratch(payload_len);
+        let mut remaining = payload_len;
+        while remaining > 0 {
+            let take = remaining.min(CHUNK_LEN);
+            let buf = &mut chunk[..take];
+            if fill(&mut self.inner, buf)? < take {
+                return Err(self.truncated(offset, frame_len).into());
+            }
+            hasher.update(buf);
+            if keep_whole {
+                payload.extend_from_slice(buf);
+            } else if payload.len() < BLOCK_HEAD_LEN {
+                let want = BLOCK_HEAD_LEN - payload.len();
+                payload.extend_from_slice(&buf[..want.min(take)]);
+            }
+            remaining -= take;
+        }
+        let mut checksum = [0u8; 32];
+        if fill(&mut self.inner, &mut checksum)? < 32 {
+            return Err(self.truncated(offset, frame_len).into());
+        }
+        if checksum != *hasher.finalize().as_bytes() {
+            return Err(FormatError::BadPayloadChecksum { offset }.into());
+        }
+        Ok(Frame {
+            offset,
+            header: frame_header,
+            frame_len,
+            payload,
+            payload_is_head_only: !keep_whole,
+        })
+    }
+
+    /// Scans forward for the first frame header that is valid at its true
+    /// offset. With `whole`, the frame's type and payload checksum must also
+    /// be valid.
+    fn scan(&mut self, from: u64, whole: bool) -> Result<Option<(FrameHeader, bool)>, CoreError> {
+        let saved = self.pos;
+        let found = self.scan_inner(from, whole);
+        self.inner.seek(SeekFrom::Start(saved))?;
+        found
+    }
+
+    fn scan_inner(
+        &mut self,
+        from: u64,
+        whole: bool,
+    ) -> Result<Option<(FrameHeader, bool)>, CoreError> {
         self.inner.seek(SeekFrom::Start(from))?;
         let magic = FRAME_MAGIC;
         let mut base = from;
@@ -384,12 +500,25 @@ impl<R: Read + Seek> PackReader<R> {
             for i in 0..last_start {
                 if data[i..i + magic.len()] == magic {
                     let at = base + i as u64;
-                    if self.frame_is_valid_at(at)? {
-                        return Ok(Some(at));
+                    let resume = base + data.len() as u64;
+                    let found = match self.header_is_valid_at(at)? {
+                        None => false,
+                        Some(header) => {
+                            if !whole {
+                                true
+                            } else {
+                                header.check_type_and_length().is_ok()
+                                    && self.frame_is_valid_at(at)?
+                            }
+                        }
+                    };
+                    // The checks moved the file; carry on where we were.
+                    self.inner.seek(SeekFrom::Start(resume))?;
+                    if found {
+                        let header = self.header_is_valid_at(at)?.expect("it was just found");
+                        self.inner.seek(SeekFrom::Start(resume))?;
+                        return Ok(Some((header, whole)));
                     }
-                    // The check moved the file; carry on where we were.
-                    self.inner
-                        .seek(SeekFrom::Start(base + (data.len() as u64)))?;
                 }
             }
             let keep = data.len().saturating_sub(magic.len() - 1);
@@ -398,8 +527,19 @@ impl<R: Read + Seek> PackReader<R> {
         }
     }
 
-    /// Whether a whole, valid frame starts at `offset`. Leaves the file
-    /// positioned anywhere.
+    /// The valid frame header at `offset`, if one starts there. Leaves the
+    /// file positioned anywhere.
+    fn header_is_valid_at(&mut self, offset: u64) -> Result<Option<FrameHeader>, CoreError> {
+        self.inner.seek(SeekFrom::Start(offset))?;
+        let mut header = [0u8; FRAME_HEADER_SIZE];
+        if fill(&mut self.inner, &mut header)? < FRAME_HEADER_SIZE {
+            return Ok(None);
+        }
+        Ok(FrameHeader::decode(&header, offset).ok())
+    }
+
+    /// Whether a whole, valid frame starts at `offset`. Its header must
+    /// already be known valid. Leaves the file positioned anywhere.
     fn frame_is_valid_at(&mut self, offset: u64) -> Result<bool, CoreError> {
         self.inner.seek(SeekFrom::Start(offset))?;
         let mut header = [0u8; FRAME_HEADER_SIZE];
