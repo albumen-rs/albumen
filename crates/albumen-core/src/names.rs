@@ -13,6 +13,7 @@ use albumen_format::{validate_name, Entry, FormatError, NameEncoding};
 /// Component names Windows treats as devices, whatever directory they are
 /// in. A file with such a name cannot be created, and trying is a way to
 /// reach a device.
+#[cfg(windows)]
 const WINDOWS_DEVICE_NAMES: [&str; 22] = [
     "CON", "PRN", "AUX", "NUL", "CLOCK$", "CONIN$", "CONOUT$", "COM1", "COM2", "COM3", "COM4",
     "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6",
