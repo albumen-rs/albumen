@@ -284,27 +284,55 @@ fn a_missing_pack_is_an_error_not_a_crash() {
     );
 }
 
+/// How many originals were added, over every pack the command wrote to.
+fn added_in(stdout: &str) -> u64 {
+    stdout
+        .lines()
+        .filter(|line| line.starts_with("pack "))
+        .map(|line| {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            let at = words.iter().position(|w| *w == "added").expect("added");
+            words[at - 1].parse::<u64>().expect("a number")
+        })
+        .sum()
+}
+
 #[test]
-fn a_small_target_size_stops_the_pack() {
+fn a_full_pack_does_not_stop_the_import() {
     let dir = TempDir::new("target");
     make_library(&dir);
     let photos = dir.join("photos");
     let photos = photos.to_str().expect("utf-8 path");
     let pack = dir.join("library.mva");
     let pack = pack.to_str().expect("utf-8 path");
-    let output = run(&dir, &["pack", pack, photos, "--target-size", "200"]);
-    assert_eq!(code(&output), 1);
+    let next = dir.join("library-1.mva");
+    let next = next.to_str().expect("utf-8 path");
+    let out = dir.join("out");
+    let out = out.to_str().expect("utf-8 path");
+    let before = tree(&dir.join("photos"));
+
+    // Small enough for two originals and the duplicate, not for the third.
+    let packed = run(&dir, &["pack", pack, photos, "--target-size", "500"]);
+    assert_eq!(code(&packed), 0, "{}", stderr(&packed));
+    assert_eq!(added_in(&stdout(&packed)), 3, "{}", stdout(&packed));
     assert!(
-        stderr(&output).contains("the pack is full"),
+        stdout(&packed).contains("1 already present"),
         "{}",
-        stderr(&output)
+        stdout(&packed)
     );
-    assert!(stdout(&output).contains("1 added"), "{}", stdout(&output));
-    assert_eq!(
-        code(&run(&dir, &["verify", pack])),
-        0,
-        "what went in is committed"
+    assert!(stdout(&packed).contains(next), "{}", stdout(&packed));
+    assert!(
+        stderr(&packed).contains(&format!("{pack} is full")),
+        "{}",
+        stderr(&packed)
     );
+
+    // Every file is in a pack, and comes back under its name.
+    assert_eq!(code(&run(&dir, &["verify", pack])), 0);
+    assert_eq!(code(&run(&dir, &["verify", next])), 0);
+    assert_eq!(code(&run(&dir, &["unpack", pack, out])), 0);
+    assert_eq!(code(&run(&dir, &["unpack", next, out])), 0);
+    assert_eq!(tree(&dir.join("out/photos")), before);
 }
 
 #[test]
