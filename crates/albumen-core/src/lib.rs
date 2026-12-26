@@ -16,13 +16,15 @@
 pub mod ingest;
 pub mod names;
 pub mod reader;
+pub mod recover;
 pub mod sync;
 pub mod verify;
 pub mod writer;
 
 pub use ingest::{ingest, IngestItem, IngestOptions, IngestReport, Skipped};
 pub use names::NameError;
-pub use reader::{Item, PackReader};
+pub use reader::{Frame, Item, PackReader};
+pub use recover::{recover, RecoverOptions, RecoverReport, Recovered};
 pub use verify::{report, unpack, verify, UnpackReport, VerifyEntry, VerifyReport};
 pub use writer::{Commit, PackWriter};
 
@@ -80,6 +82,10 @@ pub enum CoreError {
         albumen_format::MAX_COMMITTED_ENTRIES
     )]
     TooManyEntries,
+    /// A stored name cannot be written on this platform, or breaks the
+    /// format's path rules.
+    #[error("{0}")]
+    Name(#[from] NameError),
     /// A codec refused the bytes it was given.
     #[error("codec error: {0}")]
     Codec(#[from] albumen_codecs::CodecError),

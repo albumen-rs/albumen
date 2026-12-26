@@ -116,7 +116,7 @@ pub fn verify(pack: &Path) -> Result<VerifyReport, CoreError> {
 }
 
 /// Decodes one entry's block back into the original bytes.
-fn restore<R: std::io::Read + std::io::Seek>(
+pub(crate) fn restore<R: std::io::Read + std::io::Seek>(
     reader: &mut PackReader<R>,
     entry: &albumen_format::Entry,
 ) -> Result<Vec<u8>, CoreError> {
@@ -195,18 +195,22 @@ pub fn unpack(pack: &Path, dest: &Path) -> Result<UnpackReport, CoreError> {
 
 /// Writes `bytes` to a file that must not already exist, flushes it, and
 /// restores the original's modification time.
-fn write_new(path: &Path, bytes: &[u8], entry: &albumen_format::Entry) -> Result<(), CoreError> {
+pub(crate) fn write_new(
+    path: &Path,
+    bytes: &[u8],
+    entry: &albumen_format::Entry,
+) -> Result<(), CoreError> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         fs::create_dir_all(parent)?;
     }
     let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
     file.write_all(bytes)?;
     durable_sync(&file)?;
-    file.set_times(set_modified(entry))?;
+    file.set_times(modification_time(entry))?;
     Ok(())
 }
 
-fn set_modified(entry: &albumen_format::Entry) -> std::fs::FileTimes {
+pub(crate) fn modification_time(entry: &albumen_format::Entry) -> std::fs::FileTimes {
     // Seconds and nanoseconds since the epoch, as the entry records them.
     // A time the platform cannot represent is left at the epoch.
     let nanos = entry.modified_nanos;
@@ -248,7 +252,9 @@ pub fn report(pack: &Path) -> Result<String, CoreError> {
         out.push_str("sealed:  yes, nothing may be appended\n");
     }
     match &verified.damage {
-        Some(damage) => out.push_str(&format!("damage:  {damage}\n")),
+        Some(damage) => out.push_str(&format!(
+            "damage:  {damage}. Run `albumen recover` to extract what follows it.\n"
+        )),
         None => out.push_str("damage:  none\n"),
     }
     let mut by_codec: Vec<(CodecId, usize)> = Vec::new();

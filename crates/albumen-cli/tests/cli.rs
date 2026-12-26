@@ -306,3 +306,90 @@ fn a_small_target_size_stops_the_pack() {
         "what went in is committed"
     );
 }
+
+#[test]
+fn recover_gives_back_what_follows_the_damage_and_says_what_it_could_not() {
+    let dir = TempDir::new("recover");
+    fs::create_dir_all(dir.join("photos")).expect("create dirs");
+    let noise = |seed: u64| -> Vec<u8> {
+        let mut state = seed | 1;
+        (0..9_000)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                (state >> 24) as u8
+            })
+            .collect()
+    };
+    let first = noise(3);
+    let second = noise(77);
+    fs::write(dir.join("photos/a.jpg"), &first).expect("write");
+    fs::write(dir.join("photos/b.jpg"), &second).expect("write");
+    let text = |name: &str| dir.join(name).to_str().expect("utf-8 path").to_string();
+    let (pack, a, b, out) = (
+        text("library.mva"),
+        text("photos/a.jpg"),
+        text("photos/b.jpg"),
+        text("out"),
+    );
+
+    // Two commits, so the second survives damage to the first.
+    for file in [&a, &b] {
+        let output = run(&dir, &["pack", &pack, file]);
+        assert_eq!(code(&output), 0, "{}", stderr(&output));
+    }
+    // One flipped byte inside the first block's payload, wherever the data starts. The block frame starts
+    // right after the file header; its payload begins with codec and params.
+    let mut bytes = fs::read(&pack).expect("read");
+    bytes[32 + 36] ^= 0x01;
+    fs::write(&pack, &bytes).expect("write");
+
+    let output = run(&dir, &["report", &pack]);
+    assert_eq!(code(&output), 1);
+    assert!(
+        stdout(&output).contains("albumen recover"),
+        "{}",
+        stdout(&output)
+    );
+
+    let output = run(&dir, &["recover", &pack, &out]);
+    let err = stderr(&output);
+    assert_eq!(code(&output), 1, "{err}");
+    assert!(
+        stdout(&output).contains("1 files written"),
+        "{}",
+        stdout(&output)
+    );
+    assert!(err.contains("b.jpg, commit unverified"), "{err}");
+    assert!(err.contains("NOT recovered a.jpg"), "{err}");
+    assert!(!dir.join("out/a.jpg").exists());
+    assert_eq!(fs::read(dir.join("out/b.jpg")).expect("b.jpg"), second);
+
+    // Running it again over the same folder changes nothing.
+    let again = run(&dir, &["recover", &pack, &out]);
+    assert_eq!(code(&again), 1);
+    assert_eq!(fs::read(dir.join("out/b.jpg")).expect("b.jpg"), second);
+}
+
+#[test]
+fn recover_on_a_healthy_pack_is_quiet_and_succeeds() {
+    let dir = TempDir::new("recover-healthy");
+    make_library(&dir);
+    let text = |name: &str| dir.join(name).to_str().expect("utf-8 path").to_string();
+    let (pack, out) = (text("library.mva"), text("out"));
+    let output = run(&dir, &["pack", &pack, &text("photos")]);
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    let output = run(&dir, &["recover", &pack, &out]);
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert!(
+        stdout(&output).contains("4 files written"),
+        "{}",
+        stdout(&output)
+    );
+    assert!(
+        !stderr(&output).contains("commit unverified"),
+        "{}",
+        stderr(&output)
+    );
+}
