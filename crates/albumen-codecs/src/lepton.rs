@@ -10,7 +10,19 @@ use std::io::Cursor;
 
 use crate::{Codec, CodecError};
 use albumen_format::CodecId;
-use lepton_jpeg::{decode_lepton, encode_lepton, EnabledFeatures, DEFAULT_THREAD_POOL};
+use lepton_jpeg::{
+    decode_lepton, encode_lepton, EnabledFeatures, LeptonThreadPriority, SimpleThreadPool,
+};
+
+/// The thread pool each encode and decode owns for its own duration.
+///
+/// The crate also offers one shared pool. Its work queue is bounded, and
+/// every caller draws on the same queue, so two files handled at once can be
+/// refused with "thread pool work queue is full". A pool of one's own cannot
+/// run into that, and it costs one pool per file.
+fn new_pool() -> SimpleThreadPool {
+    SimpleThreadPool::new(LeptonThreadPriority::Normal)
+}
 
 /// The marker every JPEG file begins with.
 const JPEG_MARKER: &[u8] = &[0xff, 0xd8, 0xff];
@@ -40,14 +52,10 @@ impl Codec for Lepton {
             return Err(CodecError::NotAJpeg(self.id()));
         }
         let features = EnabledFeatures::compat_lepton_vector_write();
+        let pool = new_pool();
         let mut encoded = Cursor::new(Vec::new());
-        encode_lepton(
-            &mut Cursor::new(input),
-            &mut encoded,
-            &features,
-            &DEFAULT_THREAD_POOL,
-        )
-        .map_err(Self::refused)?;
+        encode_lepton(&mut Cursor::new(input), &mut encoded, &features, &pool)
+            .map_err(Self::refused)?;
         Ok(encoded.into_inner())
     }
 
@@ -55,14 +63,10 @@ impl Codec for Lepton {
         // Reading accepts any file a conforming encoder wrote, with either
         // encoding option, so the read preset is used and not the write one.
         let features = EnabledFeatures::compat_lepton_vector_read();
+        let pool = new_pool();
         let mut decoded = Vec::new();
-        decode_lepton(
-            &mut Cursor::new(input),
-            &mut decoded,
-            &features,
-            &DEFAULT_THREAD_POOL,
-        )
-        .map_err(Self::invalid)?;
+        decode_lepton(&mut Cursor::new(input), &mut decoded, &features, &pool)
+            .map_err(Self::invalid)?;
         Ok(decoded)
     }
 }

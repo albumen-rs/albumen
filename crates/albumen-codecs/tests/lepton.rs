@@ -93,3 +93,24 @@ fn a_bit_flip_never_panics() {
     let _ = Lepton.decode(b"not a lepton file at all");
     let _ = Lepton.decode(&[0xcf, 0x84]);
 }
+
+#[test]
+fn many_files_at_once_do_not_overload_anything() {
+    // The crate's shared thread pool has a bounded queue, so callers that
+    // use it at the same time can be refused. Each call here owns its pool.
+    let originals: Vec<Vec<u8>> = FIXTURES.iter().map(|name| fixture(name)).collect();
+    let threads: Vec<_> = (0..32)
+        .map(|i| {
+            let original = originals[i % originals.len()].clone();
+            std::thread::spawn(move || {
+                for _ in 0..8 {
+                    let encoded = Lepton.encode(&original).expect("encode");
+                    assert_eq!(Lepton.decode(&encoded).expect("decode"), original);
+                }
+            })
+        })
+        .collect();
+    for thread in threads {
+        thread.join().expect("a worker panicked");
+    }
+}
