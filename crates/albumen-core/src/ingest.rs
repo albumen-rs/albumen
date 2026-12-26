@@ -7,6 +7,8 @@
 //!   It gets a second entry naming the existing block.
 //! - Nothing is stored until it has been decoded again and found identical
 //!   to the original. A codec that cannot do that is not used.
+//! - A file is compressed only if that makes it smaller. A file already in a
+//!   compressed format (PNG, WebP, HEIC, AVIF, video) is not tried at all.
 //! - A file that cannot be stored is skipped and reported, with its name.
 //!   One bad file never stops an import.
 //! - A commit is never left half done. Entries are committed whenever one
@@ -22,7 +24,7 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-use albumen_codecs::{codec_for, Codec, Zstd};
+use albumen_codecs::{codec_for, is_precompressed, Codec, Zstd};
 use albumen_format::{
     CodecId, Entry, MAX_BLOCK_PAYLOAD_LEN, MAX_CODEC_PARAMS_LEN, MAX_COMMITTED_ENTRIES,
     MAX_ENTRY_PAYLOAD_LEN, MAX_PENDING_ENTRIES_BYTES,
@@ -553,8 +555,12 @@ fn prepare(original: &[u8], digest: &[u8; 32]) -> Result<Prepared, String> {
 }
 
 /// Encodes with zstd and keeps it only if it made the file smaller.
-/// Otherwise the original bytes are stored unchanged.
+/// Otherwise the original bytes are stored unchanged. A file that is already
+/// in a compressed format is not tried: zstd would not make it smaller.
 fn encode_best(original: &[u8]) -> (CodecId, Vec<u8>, Vec<u8>) {
+    if is_precompressed(original) {
+        return (CodecId::Stored, Vec::new(), original.to_vec());
+    }
     let params = vec![ZSTD_LEVEL as u8];
     debug_assert!(params.len() <= MAX_CODEC_PARAMS_LEN);
     if let Ok(encoded) = Zstd::default().encode(original) {

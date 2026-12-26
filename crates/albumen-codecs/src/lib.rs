@@ -10,12 +10,14 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod detect;
 pub mod lepton;
 pub mod stored;
 pub mod zstd;
 
 use albumen_format::CodecId;
 
+pub use crate::detect::is_precompressed;
 pub use crate::zstd::Zstd;
 pub use lepton::Lepton;
 pub use stored::Stored;
