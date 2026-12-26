@@ -56,7 +56,7 @@ What works today, from the command line:
 
 | Command | What it does |
 | --- | --- |
-| `albumen pack <pack.mva> <files or directories>` | Adds originals. Never modifies the inputs. Skips a file whose BLAKE3 hash is already in the pack. |
+| `albumen pack <pack.mva> <files or directories>` | Adds originals. Never modifies the inputs. Skips a file whose BLAKE3 hash is already in the pack. When the pack is full, goes on in `name-1.mva`, `name-2.mva`, and so on. |
 | `albumen verify <pack.mva>` | Decodes every entry and compares BLAKE3 and size with what was recorded. |
 | `albumen unpack <pack.mva> <dir>` | Writes every original back bit-for-bit under its stored path. Never overwrites a file. |
 | `albumen report <pack.mva>` | Prints a pack's health. Exit status 1 if it is not healthy. |
@@ -67,6 +67,13 @@ streaming reader, and an in-memory replay. The readers are tested against
 truncation at every byte and every single bit flip. A round trip through
 real files, `pack` then `unpack`, is tested to give the same bytes back under
 the same names, including a Windows file name with an unpaired surrogate.
+
+A pack aims at 64 MiB (`--target-size`) and is never filled past the entry
+cap. When either is reached, the rest of the import goes into the next pack
+of the same name: `photos.mva`, then `photos-1.mva`, `photos-2.mva`. Running
+the same command again goes on where the last run stopped, so nothing is
+left for you to pack again. A file is only deduplicated against the pack it
+goes into, so a duplicate whose original is in another pack is stored again.
 
 Recovery never presents a file found after the damage as committed, and writes
 nothing that does not decode to its recorded hash. A pack is never repaired in

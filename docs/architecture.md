@@ -24,7 +24,7 @@ flow of data through them. Status: pre-alpha, most of it is stubs.
 | `albumen-format` | On-disk layout: constants, frame, block, entry, commit record, and an in-memory log replay. No codecs. | `blake3`, `thiserror`               |
 | `albumen-codecs` | One module per codec. Transforms bytes, knows nothing about packs. | `albumen-format`, `zstd`, `thiserror` |
 | `albumen-core`   | Reading and writing packs, then ingest, dedupe, verify, unpack, report, recover. | `albumen-format`, `albumen-codecs`, `blake3`, `thiserror` |
-| `albumen-cli`    | `albumen` binary: `pack`, `unpack`, `verify`, `report`, `version`. | `albumen-core`, `albumen-format`, `clap` |
+| `albumen-cli`    | `albumen` binary: `pack`, `unpack`, `verify`, `recover`, `report`, `version`. | `albumen-core`, `albumen-format`, `clap` |
 | `albumen-bench`  | Benchmark harness (placeholder).                                  | none yet                            |
 | `app/`           | Tauri + React desktop shell (placeholder, Phase 3).               | none yet                            |
 
