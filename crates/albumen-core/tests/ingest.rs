@@ -854,3 +854,44 @@ fn a_pack_is_never_stored_in_a_pack_of_its_sequence() {
     let checked = verify(&dir.pack()).expect("verify");
     assert!(checked.is_healthy(), "{checked:?}");
 }
+
+const JPEG: &[u8] = include_bytes!("../../albumen-codecs/tests/fixtures/gradient-baseline.jpg");
+
+#[test]
+fn a_jpeg_is_stored_with_lepton_and_comes_back_bit_for_bit() {
+    let dir = TempDir::new("codec-lepton");
+    let photo = write(&dir, "in/photo.jpg", JPEG);
+    ingest(&dir.pack(), &[item(&photo, "photo.jpg")], options()).expect("ingest");
+    let contents = albumen_core::PackReader::open(dir.pack())
+        .expect("open")
+        .read_to_end()
+        .expect("read");
+    assert_eq!(contents.entries[0].codec, CodecId::Lepton);
+    let unpacked = unpack(&dir.pack(), &dir.join("out")).expect("unpack");
+    assert_eq!(unpacked.written.len(), 1);
+    assert_eq!(fs::read(dir.join("out/photo.jpg")).expect("read"), JPEG);
+    let checked = verify(&dir.pack()).expect("verify");
+    assert!(checked.is_healthy(), "{checked:?}");
+}
+
+#[test]
+fn a_jpeg_lepton_refuses_is_stored_another_way_not_skipped() {
+    let dir = TempDir::new("codec-lepton-refused");
+    // Starts like a JPEG and is not one.
+    let mut broken = b"\xff\xd8\xff\xe0".to_vec();
+    broken.extend(noisy(50_000, 0xfeed_beef));
+    let broken = write(&dir, "in/broken.jpg", &broken);
+    let report = ingest(&dir.pack(), &[item(&broken, "broken.jpg")], options()).expect("ingest");
+    assert!(report.skipped.is_empty(), "{:?}", report.skipped);
+    let contents = albumen_core::PackReader::open(dir.pack())
+        .expect("open")
+        .read_to_end()
+        .expect("read");
+    assert_eq!(contents.entries[0].codec, CodecId::Stored);
+    let unpacked = unpack(&dir.pack(), &dir.join("out")).expect("unpack");
+    assert_eq!(unpacked.written.len(), 1);
+    assert_eq!(
+        fs::read(dir.join("out/broken.jpg")).expect("read"),
+        fs::read(&broken).expect("read")
+    );
+}

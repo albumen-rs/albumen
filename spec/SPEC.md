@@ -18,8 +18,8 @@ about reduced durability and says where a removed torn tail was saved.
 Recovery (section 10) writes the committed entries, then what the scan
 finds after the damage, marked commit-unverified, and only when the bytes
 match the entry's recorded hash. It stops at a frame of an unknown critical
-type unless given `--ignore-critical`. Not implemented yet: format-aware
-codecs beyond zstd, thumbnails, and the index.
+type unless given `--ignore-critical`. Not implemented yet:
+format-aware codecs beyond JPEG and zstd, thumbnails, and the index.
 
 Where this document and an ADR disagree, this document wins for the bytes and
 the ADR explains why. Words in **bold** such as **must** and **must not**
@@ -512,7 +512,7 @@ not only here. User data, when journaled, gets its own registered type.
 | ------------- | ---------- | -------------------------- |
 | `0`           | Stored     | Available                  |
 | `1`           | Zstd       | Available                  |
-| `2`           | Lepton     | Specified (7.1); not implemented yet |
+| `2`           | Lepton     | Available                  |
 | `3`–`127`     | Reserved   | Future registered codecs   |
 | `128`–`253`   | Experimental | Private use; never written by official tools |
 | `254`–`255`   | Invalid    | Always rejected            |
@@ -581,6 +581,12 @@ decoding what it encoded and comparing with the original.
 **A JPEG the reference encoder refuses** (too large, a limit exceeded, or
 malformed) **must not** be stored with this codec. It is handled as any other
 file: Zstd if that makes it smaller, else Stored.
+
+**Lepton has no checksum of its own.** A block with one bit changed can
+decode to different bytes without the codec reporting an error. A reader
+**must not** rely on this codec to detect damage: it **must** check the block
+frame's payload checksum before decoding (section 5), and the original's hash
+after decoding, as for every codec.
 
 A reader without this codec cannot decode such a block. It **must** report
 that entry as unreadable and **must** still read every other entry: one codec
