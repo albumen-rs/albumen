@@ -258,6 +258,30 @@ fn files_that_cannot_be_kept_are_skipped_and_reported() {
 }
 
 #[test]
+fn many_small_files_do_not_outgrow_one_commit() {
+    // The walk refuses a commit that holds more than 1 MiB of entry payload.
+    // Without a commit along the way, this pack would read back as damaged.
+    let dir = TempDir::new("commit-size");
+    let original = write(&dir, "in/a.xmp", b"<x/>");
+    let items: Vec<IngestItem> = (0..30_000u32)
+        .map(|i| item(&original, &format!("sidecars/{i:05}.xmp")))
+        .collect();
+
+    let report = ingest(&dir.pack(), &items, options()).expect("ingest");
+    assert_eq!(report.added, 1);
+    assert_eq!(report.deduplicated, 29_999);
+
+    let contents = albumen_core::PackReader::open(dir.pack())
+        .expect("open")
+        .read_to_end()
+        .expect("read");
+    assert!(contents.commits > 1, "entries were committed in batches");
+    assert_eq!(contents.entries.len(), 30_000);
+    let checked = verify(&dir.pack()).expect("verify");
+    assert!(checked.is_healthy(), "{checked:?}");
+}
+
+#[test]
 fn a_small_target_stops_the_pack_and_says_so() {
     let dir = TempDir::new("target");
     let items: Vec<IngestItem> = (0..4u64)

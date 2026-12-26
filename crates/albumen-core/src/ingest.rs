@@ -9,8 +9,9 @@
 //!   to the original. A codec that cannot do that is not used.
 //! - A file that cannot be stored is skipped and reported, with its name.
 //!   One bad file never stops an import.
-//! - Everything is made durable in one commit at the end. If the process
-//!   dies before it, the pack is exactly as it was.
+//! - A commit is never left half done. Entries are committed whenever one
+//!   more could make the commit too large for the log, and once more at the
+//!   end. If the process dies, the pack holds whole commits and nothing else.
 
 use std::collections::HashMap;
 use std::fs;
@@ -18,7 +19,10 @@ use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use albumen_codecs::{codec_for, Codec, Zstd};
-use albumen_format::{CodecId, Entry, MAX_BLOCK_PAYLOAD_LEN, MAX_CODEC_PARAMS_LEN};
+use albumen_format::{
+    CodecId, Entry, MAX_BLOCK_PAYLOAD_LEN, MAX_CODEC_PARAMS_LEN, MAX_ENTRY_PAYLOAD_LEN,
+    MAX_PENDING_ENTRIES_BYTES,
+};
 
 use crate::names::path_to_name;
 use crate::{CoreError, PackReader, PackWriter};
@@ -185,7 +189,10 @@ pub fn ingest(
                 ..entry.clone()
             };
             match writer.add_entry(&entry) {
-                Ok(_) => report.deduplicated += 1,
+                Ok(_) => {
+                    report.deduplicated += 1;
+                    commit_before_too_large(&mut writer)?;
+                }
                 Err(CoreError::TooManyEntries) => report.full = true,
                 Err(err) => {
                     report
@@ -258,6 +265,7 @@ pub fn ingest(
                         codec,
                     },
                 );
+                commit_before_too_large(&mut writer)?;
             }
             Err(CoreError::TooManyEntries) => report.full = true,
             Err(err) => {
@@ -277,6 +285,16 @@ pub fn ingest(
     }
     drop(writer);
     Ok(report)
+}
+
+/// Commits when one more entry could make this commit hold more entry payload
+/// than the log allows. The walk treats such a commit as damage, so without
+/// this a pack of many small files would not read back.
+fn commit_before_too_large(writer: &mut PackWriter) -> Result<(), CoreError> {
+    if writer.pending_entry_bytes() + MAX_ENTRY_PAYLOAD_LEN as usize > MAX_PENDING_ENTRIES_BYTES {
+        writer.commit()?;
+    }
+    Ok(())
 }
 
 /// Encodes with zstd and keeps it only if it made the file smaller.
