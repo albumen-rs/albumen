@@ -512,7 +512,7 @@ not only here. User data, when journaled, gets its own registered type.
 | ------------- | ---------- | -------------------------- |
 | `0`           | Stored     | Available                  |
 | `1`           | Zstd       | Available                  |
-| `2`           | Lepton     | Reserved, not implemented  |
+| `2`           | Lepton     | Specified (7.1); not implemented yet |
 | `3`–`127`     | Reserved   | Future registered codecs   |
 | `128`–`253`   | Experimental | Private use; never written by official tools |
 | `254`–`255`   | Invalid    | Always rejected            |
@@ -523,6 +523,68 @@ for old readers.
 
 A new codec requires a specification of its exact byte stream and the meaning
 of its params, so that every implementation produces identical stored bytes.
+
+### 7.1. Lepton (ID `2`)
+
+Lepton recompresses a JPEG and reproduces it bit for bit. Albumen does not
+define its bitstream: the codec is [Lepton](https://github.com/dropbox/lepton)
+as implemented by the Rust crate `lepton_jpeg`, and this section fixes which
+encoder and which settings produce a block's bytes. Why Albumen defines the
+codec this way is in [ADR 0003](../docs/adr/0003-lepton-jpeg-codec.md).
+
+**Params:** none. The params length **must** be 0. A reader rejects any other
+length for this codec.
+
+**What it is used for:** a block whose original begins with the JPEG marker
+`FF D8 FF`. Any other original **must not** be stored with this codec.
+
+A Lepton file is a 28-byte fixed header, a zlib-compressed inner header, the
+coded image data, and a 4-byte trailer.
+
+| Offset | Size | Field                                                                     |
+| ------ | ---- | ------------------------------------------------------------------------- |
+| 0      | 2    | `CF 84`                                                                   |
+| 2      | 1    | Lepton version. **Must** be `01`.                                         |
+| 3      | 1    | `5A` (`Z`) for a baseline JPEG, `58` (`X`) for a progressive JPEG.        |
+| 4      | 1    | Number of partitions the image was coded in, 1 to 16.                     |
+| 5      | 3    | Zero. Unspecified on read.                                                |
+| 8      | 2    | `4D 53` (`MS`). A reader that does not find it reads the next 12 bytes as the original Lepton format does. |
+| 10     | 4    | Size of the inner header before compression, little-endian.               |
+| 14     | 1    | Flags. Bit 7 set means bits 0 and 1 say whether the 16-bit DC estimate and the 16-bit advance predictor were used. |
+| 15     | 1    | Encoder version. Unspecified on read.                                     |
+| 16     | 4    | Encoder build revision. Unspecified on read.                              |
+| 20     | 4    | Size of the original JPEG, little-endian.                                 |
+| 24     | 4    | Length of the compressed inner header, little-endian.                     |
+| 28     | v    | The inner header, zlib-compressed. It holds the original JPEG header and what is needed to rebuild the file exactly. |
+| 28 + v | rest | The coded image data, then the trailer: the file's total length as a 4-byte little-endian integer. |
+
+The inner header's sections (`HDR`, `P0D`, `HH`, and the optional `CRS`,
+`FRS`, `EEE`, `GRB`, closed by `CMP`) and the coded image data are defined by
+the reference implementation, not by this document.
+
+**The reference encoder** is `lepton_jpeg` 0.5.9, `encode_lepton`, with the
+settings of `EnabledFeatures::compat_lepton_vector_write()`. Those settings
+are: baseline and progressive JPEG accepted; an image at most 16386 by 16386
+pixels; a JPEG at most 128 MiB; coefficient buffers at most 512 MiB; at most
+8 partitions. The thread pool does not affect the stored bytes.
+
+**A conforming encoder** is one whose output, for a given JPEG, passes both
+tests against the reference encoder:
+
+1. The reference decoder reproduces the original JPEG from it, byte for byte.
+2. Its bytes equal the reference encoder's, except at offsets 15 to 19, the
+   encoder version and build revision.
+
+A writer **must** verify the first test itself before it stores a block, by
+decoding what it encoded and comparing with the original.
+
+**A JPEG the reference encoder refuses** (too large, a limit exceeded, or
+malformed) **must not** be stored with this codec. It is handled as any other
+file: Zstd if that makes it smaller, else Stored.
+
+A reader without this codec cannot decode such a block. It **must** report
+that entry as unreadable and **must** still read every other entry: one codec
+does not invalidate a pack.
 
 ## 8. Thumbnail region
 
