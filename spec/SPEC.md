@@ -190,10 +190,31 @@ limit enforces it. The writer never splits an original:
 - When the current pack has reached the target, the writer starts a new pack
   for the next original.
 - An original larger than the target gets a pack of its own.
-- When the next commit would push the pack past `MAX_COMMITTED_ENTRIES`, the
+- When one more entry would push the pack past `MAX_COMMITTED_ENTRIES`, the
   writer rolls over to a new pack and reports the pack it closed. With
   dedupe, duplicate entries add no block bytes, so a library of tiny
   sidecar files reaches the cap before the pack is full.
+
+#### The pack sequence
+
+Packs are named in a sequence. The pack after `photos.mva` is
+`photos-1.mva`, then `photos-2.mva`, and so on. When a pack is full, the
+writer goes to the next pack in the sequence: **the first that does not
+exist or still has room**. A pack has room while it is under the target
+size and under `MAX_COMMITTED_ENTRIES`. So running the same command again
+goes on where the last run stopped, and a pack is never written to while an
+earlier one still has room. A pack is never renamed.
+
+An import is often run over the folder that holds the packs. A file with
+exactly the name of a pack of the sequence, in the pack's folder, is never
+stored: the writer skips it and reports it. A file that merely looks like
+one (another folder, another extension, a leading zero) is an original.
+
+A duplicate is an entry in the pack that holds its block, because an entry
+can only name a block in its own pack. A duplicate therefore stays in the
+pack it belongs to even once that pack is at its target size, until that
+pack reaches `MAX_COMMITTED_ENTRIES`. A file whose original is in another
+pack of the sequence is stored again.
 
 ### Writing a commit
 

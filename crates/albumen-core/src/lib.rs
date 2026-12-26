@@ -1,12 +1,11 @@
 //! Albumen archive operations.
 //!
-//! [`ingest`] adds original files to a pack. [`verify`] checks that every
-//! entry decodes back to its recorded hash. [`unpack`] gives the originals
-//! back. [`report`] describes a pack's health. [`reader`] and [`writer`] are
-//! the streaming reader and the two-barrier writer underneath them.
-//!
-//! Not implemented yet: the recovery procedure and the `--ignore-critical`
-//! override.
+//! [`ingest`] adds original files to a pack, and starts the next pack when
+//! one is full. [`verify`] checks that every entry decodes back to its
+//! recorded hash. [`unpack`] gives the originals back. [`report`] describes
+//! a pack's health. [`recover`] extracts what it can from a damaged pack.
+//! [`reader`] and [`writer`] are the streaming reader and the two-barrier
+//! writer underneath them.
 //!
 //! Experimental, 0.x, no stability guarantee.
 
@@ -21,7 +20,9 @@ pub mod sync;
 pub mod verify;
 pub mod writer;
 
-pub use ingest::{ingest, IngestItem, IngestOptions, IngestReport, Skipped};
+pub use ingest::{
+    ingest, is_pack_in_sequence, IngestItem, IngestOptions, IngestReport, PackReport, Skipped,
+};
 pub use names::NameError;
 pub use reader::{Frame, Item, PackReader};
 pub use recover::{recover, RecoverOptions, RecoverReport, Recovered};

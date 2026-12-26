@@ -284,27 +284,55 @@ fn a_missing_pack_is_an_error_not_a_crash() {
     );
 }
 
+/// How many originals were added, over every pack the command wrote to.
+fn added_in(stdout: &str) -> u64 {
+    stdout
+        .lines()
+        .filter(|line| line.starts_with("pack "))
+        .map(|line| {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            let at = words.iter().position(|w| *w == "added").expect("added");
+            words[at - 1].parse::<u64>().expect("a number")
+        })
+        .sum()
+}
+
 #[test]
-fn a_small_target_size_stops_the_pack() {
+fn a_full_pack_does_not_stop_the_import() {
     let dir = TempDir::new("target");
     make_library(&dir);
     let photos = dir.join("photos");
     let photos = photos.to_str().expect("utf-8 path");
     let pack = dir.join("library.mva");
     let pack = pack.to_str().expect("utf-8 path");
-    let output = run(&dir, &["pack", pack, photos, "--target-size", "200"]);
-    assert_eq!(code(&output), 1);
+    let next = dir.join("library-1.mva");
+    let next = next.to_str().expect("utf-8 path");
+    let out = dir.join("out");
+    let out = out.to_str().expect("utf-8 path");
+    let before = tree(&dir.join("photos"));
+
+    // Small enough for two originals and the duplicate, not for the third.
+    let packed = run(&dir, &["pack", pack, photos, "--target-size", "500"]);
+    assert_eq!(code(&packed), 0, "{}", stderr(&packed));
+    assert_eq!(added_in(&stdout(&packed)), 3, "{}", stdout(&packed));
     assert!(
-        stderr(&output).contains("the pack is full"),
+        stdout(&packed).contains("1 already present"),
         "{}",
-        stderr(&output)
+        stdout(&packed)
     );
-    assert!(stdout(&output).contains("1 added"), "{}", stdout(&output));
-    assert_eq!(
-        code(&run(&dir, &["verify", pack])),
-        0,
-        "what went in is committed"
+    assert!(stdout(&packed).contains(next), "{}", stdout(&packed));
+    assert!(
+        stderr(&packed).contains(&format!("{pack} is full")),
+        "{}",
+        stderr(&packed)
     );
+
+    // Every file is in a pack, and comes back under its name.
+    assert_eq!(code(&run(&dir, &["verify", pack])), 0);
+    assert_eq!(code(&run(&dir, &["verify", next])), 0);
+    assert_eq!(code(&run(&dir, &["unpack", pack, out])), 0);
+    assert_eq!(code(&run(&dir, &["unpack", next, out])), 0);
+    assert_eq!(tree(&dir.join("out/photos")), before);
 }
 
 #[test]
@@ -392,4 +420,51 @@ fn recover_on_a_healthy_pack_is_quiet_and_succeeds() {
         "{}",
         stderr(&output)
     );
+}
+
+#[test]
+fn packing_a_folder_twice_does_not_add_the_packs_it_made() {
+    let dir = TempDir::new("pack-own-folder");
+    make_library(&dir);
+    let folder = dir.0.to_str().expect("utf-8 path");
+    let pack = dir.join("library.mva");
+    let pack = pack.to_str().expect("utf-8 path");
+    // The first import leaves four packs in the folder. Each file is alone
+    // in its own, the target being smaller than any two.
+    let first = run(&dir, &["pack", pack, folder, "--target-size", "200"]);
+    assert_eq!(code(&first), 0, "{}", stderr(&first));
+    assert_eq!(added_in(&stdout(&first)), 4, "{}", stdout(&first));
+    assert!(dir.join("library-3.mva").is_file(), "{}", stdout(&first));
+
+    // The second finds the packs beside the photos, and adds none of them.
+    // Every photo goes to library.mva, which knows only its own: the two
+    // that are not duplicates of it are originals again.
+    let again = run(&dir, &["pack", pack, folder]);
+    for name in ["library-1.mva", "library-2.mva", "library-3.mva"] {
+        // Each is reported under its path inside the folder.
+        assert!(
+            stderr(&again).contains(&format!(
+                "{name}: it is a pack in the sequence being written"
+            )),
+            "{}",
+            stderr(&again)
+        );
+    }
+    assert_eq!(added_in(&stdout(&again)), 2, "{}", stdout(&again));
+    assert!(
+        !dir.join("library-4.mva").exists(),
+        "no pack was made for them"
+    );
+    for name in [
+        "library.mva",
+        "library-1.mva",
+        "library-2.mva",
+        "library-3.mva",
+    ] {
+        let verified = run(
+            &dir,
+            &["verify", dir.join(name).to_str().expect("utf-8 path")],
+        );
+        assert_eq!(code(&verified), 0, "{}", stderr(&verified));
+    }
 }

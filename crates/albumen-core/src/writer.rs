@@ -48,6 +48,9 @@ pub struct PackWriter {
     commit_hasher: blake3::Hasher,
     pending_first: Option<u64>,
     pending_count: usize,
+    /// Payload bytes of those pending entries. The walk refuses a commit
+    /// that holds more than `MAX_PENDING_ENTRIES_BYTES` of them.
+    pending_bytes: usize,
     sequence: u64,
     committed_entries: usize,
     /// Every block a new entry may point at.
@@ -82,6 +85,7 @@ impl PackWriter {
             commit_hasher: blake3::Hasher::new(),
             pending_first: None,
             pending_count: 0,
+            pending_bytes: 0,
             sequence: 0,
             committed_entries: 0,
             known_blocks: HashSet::new(),
@@ -180,6 +184,7 @@ impl PackWriter {
             commit_hasher: blake3::Hasher::new(),
             pending_first: None,
             pending_count: 0,
+            pending_bytes: 0,
             sequence: replay.commits,
             committed_entries: replay.entries.len(),
             known_blocks,
@@ -201,6 +206,16 @@ impl PackWriter {
     #[must_use]
     pub fn pending_entries(&self) -> usize {
         self.pending_count
+    }
+
+    /// Payload bytes of the entries added since the last commit.
+    ///
+    /// A commit may hold at most [`albumen_format::MAX_PENDING_ENTRIES_BYTES`]
+    /// of them: the walk treats a commit with more as damage. A caller that
+    /// adds many entries must [`Self::commit`] before that can happen.
+    #[must_use]
+    pub fn pending_entry_bytes(&self) -> usize {
+        self.pending_bytes
     }
 
     /// The file offset where the next frame will be written.
@@ -325,6 +340,7 @@ impl PackWriter {
             return Err(CoreError::TooManyEntries);
         }
         let payload = entry.encode()?;
+        self.pending_bytes += payload.len();
         let offset = self.offset;
         let frame = encode_frame(ItemType::Entry.to_u8(), 0, offset, &payload);
         if let Err(err) = self.file.write_all(&frame) {
@@ -391,6 +407,7 @@ impl PackWriter {
         self.sequence = record.sequence;
         self.committed_entries += self.pending_count;
         self.pending_count = 0;
+        self.pending_bytes = 0;
         self.pending_first = None;
         self.commit_hasher = blake3::Hasher::new();
         self.sealed = sealed;

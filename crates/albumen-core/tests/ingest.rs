@@ -8,8 +8,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use albumen_core::{ingest, unpack, verify, IngestItem, IngestOptions};
-use albumen_format::{Block, CodecId, CommitRecord, Entry, ItemType, NameEncoding};
+use albumen_core::{
+    ingest, unpack, verify, IngestItem, IngestOptions, IngestReport, PackReport, Skipped,
+};
+use albumen_format::{
+    Block, CodecId, CommitRecord, Entry, ItemType, NameEncoding, MAX_COMMITTED_ENTRIES,
+};
 
 struct TempDir(PathBuf);
 
@@ -73,6 +77,27 @@ fn options() -> IngestOptions {
     IngestOptions::default()
 }
 
+/// The one pack an ingest that did not need another one wrote to.
+fn only_pack(report: &IngestReport) -> &PackReport {
+    assert_eq!(report.packs.len(), 1, "{:?}", report.packs);
+    &report.packs[0]
+}
+
+/// The names of the packs an ingest wrote to, in order.
+fn pack_names(report: &IngestReport) -> Vec<String> {
+    report
+        .packs
+        .iter()
+        .map(|pack| {
+            pack.path
+                .file_name()
+                .expect("file name")
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect()
+}
+
 /// Everything under `root`, as (relative path with `/`, bytes).
 fn tree(root: &Path) -> Vec<(String, Vec<u8>)> {
     let mut out = Vec::new();
@@ -125,10 +150,10 @@ fn bytes_in_come_back_bit_for_bit_under_the_same_names() {
         options(),
     )
     .expect("ingest");
-    assert_eq!(report.added, 3);
-    assert_eq!(report.deduplicated, 0);
+    assert_eq!(only_pack(&report).added, 3);
+    assert_eq!(only_pack(&report).deduplicated, 0);
     assert_eq!(report.skipped, vec![]);
-    assert!(report.created);
+    assert!(only_pack(&report).created);
 
     let checked = verify(&dir.pack()).expect("verify");
     assert!(checked.is_healthy(), "{checked:?}");
@@ -173,7 +198,10 @@ fn a_duplicate_is_stored_once_and_named_twice() {
         options(),
     )
     .expect("ingest");
-    assert_eq!((report.added, report.deduplicated), (1, 1));
+    assert_eq!(
+        (only_pack(&report).added, only_pack(&report).deduplicated),
+        (1, 1)
+    );
     let contents = albumen_core::PackReader::open(dir.pack())
         .expect("open")
         .read_to_end()
@@ -187,8 +215,11 @@ fn a_duplicate_is_stored_once_and_named_twice() {
     // And across ingests: the pack is reopened and still knows the file.
     let c = write(&dir, "in/c.jpg", b"the same bytes in two places");
     let report = ingest(&dir.pack(), &[item(&c, "c.jpg")], options()).expect("ingest");
-    assert!(!report.created);
-    assert_eq!((report.added, report.deduplicated), (0, 1));
+    assert!(!only_pack(&report).created);
+    assert_eq!(
+        (only_pack(&report).added, only_pack(&report).deduplicated),
+        (0, 1)
+    );
     let unpacked = unpack(&dir.pack(), &dir.join("out")).expect("unpack");
     assert_eq!(unpacked.written.len(), 3);
 }
@@ -241,7 +272,7 @@ fn files_that_cannot_be_kept_are_skipped_and_reported() {
         options(),
     )
     .expect("ingest");
-    assert_eq!(report.added, 1);
+    assert_eq!(only_pack(&report).added, 1);
     assert_eq!(report.skipped.len(), 3);
     let reasons: Vec<&str> = report.skipped.iter().map(|s| s.reason.as_str()).collect();
     assert!(reasons[0].contains("cannot read"), "{reasons:?}");
@@ -257,19 +288,20 @@ fn files_that_cannot_be_kept_are_skipped_and_reported() {
     assert_eq!(contents.commits, 1);
 }
 
-#[test]
-fn a_small_target_stops_the_pack_and_says_so() {
-    let dir = TempDir::new("target");
-    let items: Vec<IngestItem> = (0..4u64)
+/// Four originals of 10,000 bytes each.
+fn four_files(dir: &TempDir) -> Vec<IngestItem> {
+    (0..4u64)
         .map(|i| {
-            let path = write(
-                &dir,
-                &format!("in/file{i}.bin"),
-                &noisy(10_000, 101 + 2 * i),
-            );
+            let path = write(dir, &format!("in/file{i}.bin"), &noisy(10_000, 101 + 2 * i));
             item(&path, &format!("file{i}.bin"))
         })
-        .collect();
+        .collect()
+}
+
+#[test]
+fn a_full_pack_starts_the_next_one() {
+    let dir = TempDir::new("target");
+    let items = four_files(&dir);
     let report = ingest(
         &dir.pack(),
         &items,
@@ -278,18 +310,166 @@ fn a_small_target_stops_the_pack_and_says_so() {
         },
     )
     .expect("ingest");
-    assert!(report.full);
+
+    // Nothing was left for the user to pack again.
+    assert_eq!(report.skipped, vec![]);
     assert_eq!(
-        report.added, 1,
-        "one original goes in before the target is reached"
+        pack_names(&report),
+        [
+            "library.mva",
+            "library-1.mva",
+            "library-2.mva",
+            "library-3.mva"
+        ]
     );
-    assert_eq!(report.skipped.len(), 3);
-    assert!(
-        report.skipped[0].reason.contains("target"),
-        "{:?}",
-        report.skipped[0]
+    for (at, pack) in report.packs.iter().enumerate() {
+        assert!(pack.created);
+        assert_eq!((pack.added, pack.deduplicated), (1, 0));
+        assert_eq!(pack.original_bytes, 10_000);
+        // Every pack but the last was left because it was full.
+        assert_eq!(pack.closed, at < 3, "{}", pack.path.display());
+        assert!(pack.rescued_tail.is_none());
+
+        let checked = verify(&pack.path).expect("verify");
+        assert!(checked.is_healthy(), "{checked:?}");
+        let unpacked = unpack(&pack.path, &dir.join("out")).expect("unpack");
+        assert_eq!(unpacked.written.len(), 1);
+    }
+    let before: Vec<(String, Vec<u8>)> = items
+        .iter()
+        .map(|item| {
+            let name = item.stored_as.to_string_lossy().into_owned();
+            (name, fs::read(&item.source).expect("read"))
+        })
+        .collect();
+    assert_eq!(tree(&dir.join("out")), before);
+}
+
+#[test]
+fn a_later_run_goes_on_where_the_last_one_stopped() {
+    let dir = TempDir::new("target-resume");
+    let items = four_files(&dir);
+    let options = IngestOptions {
+        target_bytes: 25_000,
+    };
+
+    // Three originals fit under the target; the fourth would go past it.
+    let report = ingest(&dir.pack(), &items[..3], options).expect("ingest");
+    assert_eq!(pack_names(&report), ["library.mva"]);
+    assert_eq!(only_pack(&report).added, 3);
+
+    // So the next run starts the next pack instead of adding to a full one.
+    let report = ingest(&dir.pack(), &items[3..], options).expect("ingest");
+    assert_eq!(pack_names(&report), ["library-1.mva"]);
+    assert_eq!(only_pack(&report).added, 1);
+    assert!(only_pack(&report).created);
+
+    // Both packs are whole, and together hold everything.
+    for name in ["library.mva", "library-1.mva"] {
+        let checked = verify(&dir.join(name)).expect("verify");
+        assert!(checked.is_healthy(), "{name}: {checked:?}");
+        unpack(&dir.join(name), &dir.join("out")).expect("unpack");
+    }
+    assert_eq!(tree(&dir.join("out")).len(), 4);
+}
+
+#[test]
+fn a_duplicate_of_an_original_in_another_pack_is_stored_again() {
+    // An entry names a block by its offset in its own pack, so a file can
+    // only be deduplicated against the pack it goes into. While that is the
+    // pack holding the original, it is a duplicate; after a rollover it is
+    // stored again.
+    let dir = TempDir::new("dedupe-across-packs");
+    let items = four_files(&dir);
+    let copy = write(&dir, "in/copy0.bin", &noisy(10_000, 101));
+    let mut items = items;
+    // After the first rollover: its original is by then in another pack.
+    items.insert(2, item(&copy, "copy0.bin"));
+
+    let report = ingest(
+        &dir.pack(),
+        &items,
+        IngestOptions {
+            target_bytes: 8_000,
+        },
+    )
+    .expect("ingest");
+    assert_eq!(report.skipped, vec![]);
+    assert_eq!(pack_names(&report).len(), 5);
+    // The third pack holds a second copy of file0's bytes, as an original.
+    assert_eq!(report.packs[2].added, 1);
+    assert_eq!(report.packs[2].deduplicated, 0);
+    unpack(&report.packs[2].path, &dir.join("out")).expect("unpack");
+    assert_eq!(
+        fs::read(dir.join("out/copy0.bin")).expect("read"),
+        noisy(10_000, 101)
     );
-    assert_eq!(report.skipped[2].reason, "the pack is full");
+}
+
+#[test]
+fn the_entry_cap_starts_the_next_pack() {
+    let dir = TempDir::new("entry-cap");
+    let original = write(&dir, "in/a.txt", b"one original, named many times");
+    let other = write(&dir, "in/z.txt", b"a different original");
+    // One original, then a duplicate for every entry the pack has left.
+    let mut items = vec![item(&original, "a.txt")];
+    for i in 1..MAX_COMMITTED_ENTRIES {
+        items.push(item(&original, &format!("copies/copy{i}.txt")));
+    }
+    // One more entry than the cap allows, then a different original.
+    items.push(item(&original, "over.txt"));
+    items.push(item(&other, "z.txt"));
+
+    let report = ingest(&dir.pack(), &items, options()).expect("ingest");
+    assert_eq!(report.skipped, vec![]);
+    assert_eq!(pack_names(&report), ["library.mva", "library-1.mva"]);
+
+    let first = &report.packs[0];
+    assert!(first.closed);
+    assert_eq!(first.added, 1);
+    assert_eq!(first.deduplicated as usize, MAX_COMMITTED_ENTRIES - 1);
+    let contents = albumen_core::PackReader::open(&first.path)
+        .expect("open")
+        .read_to_end()
+        .expect("read");
+    assert_eq!(contents.entries.len(), MAX_COMMITTED_ENTRIES);
+
+    // The duplicate that did not fit names a block in the first pack, which
+    // an entry in another pack cannot do. It is stored as an original.
+    let second = &report.packs[1];
+    assert!(!second.closed);
+    assert_eq!((second.added, second.deduplicated), (2, 0));
+    let unpacked = unpack(&second.path, &dir.join("out")).expect("unpack");
+    assert_eq!(unpacked.written.len(), 2);
+    assert_eq!(
+        fs::read(dir.join("out/over.txt")).expect("read"),
+        b"one original, named many times"
+    );
+}
+
+#[test]
+fn many_small_files_do_not_outgrow_one_commit() {
+    // The walk refuses a commit that holds more than 1 MiB of entry payload.
+    // Without a commit along the way, this pack would read back as damaged.
+    let dir = TempDir::new("commit-size");
+    let original = write(&dir, "in/a.xmp", b"<x/>");
+    let items: Vec<IngestItem> = (0..30_000u32)
+        .map(|i| item(&original, &format!("sidecars/{i:05}.xmp")))
+        .collect();
+
+    let report = ingest(&dir.pack(), &items, options()).expect("ingest");
+    assert_eq!(pack_names(&report), ["library.mva"]);
+    assert_eq!(only_pack(&report).added, 1);
+    assert_eq!(only_pack(&report).deduplicated, 30_000 - 1);
+
+    let contents = albumen_core::PackReader::open(dir.pack())
+        .expect("open")
+        .read_to_end()
+        .expect("read");
+    assert!(contents.commits > 1, "entries were committed in batches");
+    assert_eq!(contents.entries.len(), 30_000);
+    let checked = verify(&dir.pack()).expect("verify");
+    assert!(checked.is_healthy(), "{checked:?}");
 }
 
 /// Builds a pack by hand, frame by frame, holding one block (`contents`,
@@ -493,7 +673,7 @@ fn a_name_that_is_not_utf8_comes_back_exactly() {
         options(),
     )
     .expect("ingest");
-    assert_eq!(report.added, 1);
+    assert_eq!(only_pack(&report).added, 1);
 
     let contents = albumen_core::PackReader::open(dir.pack())
         .expect("open")
@@ -530,7 +710,7 @@ fn a_name_with_an_unpaired_surrogate_comes_back_exactly() {
         options(),
     )
     .expect("ingest");
-    assert_eq!(report.added, 1);
+    assert_eq!(only_pack(&report).added, 1);
 
     let contents = albumen_core::PackReader::open(dir.pack())
         .expect("open")
@@ -556,4 +736,68 @@ fn a_report_says_what_is_in_the_pack() {
     assert!(text.contains("commits: 1"), "{text}");
     assert!(text.contains("1 verified, 0 failed"), "{text}");
     assert!(text.contains("result:  healthy"), "{text}");
+}
+
+#[test]
+fn a_pack_is_never_stored_in_a_pack_of_its_sequence() {
+    let dir = TempDir::new("own-packs");
+    let photo = write(&dir, "in/a.jpg", b"a photo");
+    ingest(&dir.pack(), &[item(&photo, "a.jpg")], options()).expect("ingest");
+    // A target nothing fits under sends the next original to library-1.mva.
+    ingest(
+        &dir.pack(),
+        &[item(&photo, "b.jpg")],
+        IngestOptions { target_bytes: 1 },
+    )
+    .expect("ingest");
+    assert!(dir.join("library-1.mva").is_file());
+
+    // Files that only look like packs of the sequence are originals.
+    let look_alike_1 = write(&dir, "in/library-01.mva", b"leading zero");
+    let look_alike_2 = write(&dir, "in/other/library-1.mva", b"another folder");
+    let look_alike_3 = write(&dir, "in/library-1.txt", b"another extension");
+
+    let report = ingest(
+        &dir.pack(),
+        &[
+            item(&dir.pack(), "library.mva"),
+            item(&dir.join("library-1.mva"), "library-1.mva"),
+            item(&look_alike_1, "library-01.mva"),
+            item(&look_alike_2, "other/library-1.mva"),
+            item(&look_alike_3, "library-1.txt"),
+        ],
+        options(),
+    )
+    .expect("ingest");
+
+    assert_eq!(
+        report.skipped,
+        vec![
+            Skipped {
+                name: "library.mva".into(),
+                reason: "it is a pack in the sequence being written, so it is never added".into(),
+            },
+            Skipped {
+                name: "library-1.mva".into(),
+                reason: "it is a pack in the sequence being written, so it is never added".into(),
+            },
+        ]
+    );
+    assert_eq!(only_pack(&report).added, 3);
+    let contents = albumen_core::PackReader::open(dir.pack())
+        .expect("open")
+        .read_to_end()
+        .expect("read");
+    let names: Vec<&[u8]> = contents.entries.iter().map(|e| e.name.as_slice()).collect();
+    assert_eq!(
+        names,
+        [
+            b"a.jpg".as_slice(),
+            b"library-01.mva",
+            b"other/library-1.mva",
+            b"library-1.txt"
+        ]
+    );
+    let checked = verify(&dir.pack()).expect("verify");
+    assert!(checked.is_healthy(), "{checked:?}");
 }

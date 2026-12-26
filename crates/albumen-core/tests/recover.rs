@@ -77,7 +77,7 @@ fn commits(dir: &TempDir, count: usize) -> (PathBuf, Files, Vec<u64>) {
             IngestOptions::default(),
         )
         .expect("ingest");
-        assert_eq!(report.added, 1);
+        assert_eq!(report.packs[0].added, 1);
         let contents = albumen_core::PackReader::open(dir.pack())
             .expect("open")
             .read_to_end()

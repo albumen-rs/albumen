@@ -34,13 +34,15 @@ struct Cli {
 enum Command {
     /// Add files to a .mva pack. Input files are never modified.
     Pack {
-        /// Pack to write to. Created if it does not exist.
+        /// Pack to write to. Created if it does not exist. When it is full,
+        /// the next one is started beside it: `name-1.mva`, `name-2.mva`.
         pack: PathBuf,
         /// Files or directories to add. A directory is added whole, under
         /// its own name.
         #[arg(required = true)]
         inputs: Vec<PathBuf>,
-        /// Stop once the pack has grown past this many bytes (default 64 MiB).
+        /// Start the next pack once the current one has grown past this many
+        /// bytes (default 64 MiB).
         #[arg(long, value_name = "BYTES")]
         target_size: Option<u64>,
     },
@@ -158,28 +160,38 @@ fn run_pack(
     };
     let result = ingest(pack, &items, options)?;
 
-    if let Some(tail) = &result.rescued_tail {
-        eprintln!(
-            "albumen: NOTE: the pack ended in an interrupted commit. Its frames were removed and saved to {}, so nothing was deleted.",
-            tail.display()
+    for (at, pack) in result.packs.iter().enumerate() {
+        // Warnings first, then the result, as everywhere in this tool.
+        if let Some(tail) = &pack.rescued_tail {
+            eprintln!(
+                "albumen: NOTE: {} ended in an interrupted commit. Its frames were removed and saved to {}, so nothing was deleted.",
+                pack.path.display(),
+                tail.display()
+            );
+        }
+        if let Some(cause) = &pack.reduced_durability {
+            eprintln!(
+                "albumen: WARNING: reduced durability on this volume, {}. The full flush was refused ({cause}) and a plain fsync was used. Commits in this pack may not survive a power loss.",
+                pack.path.display()
+            );
+        }
+        if pack.closed {
+            let next = &result.packs[at + 1].path;
+            eprintln!(
+                "albumen: {} is full. The remaining files went to {}.",
+                pack.path.display(),
+                next.display()
+            );
+        }
+        println!(
+            "pack {}: {} added ({} bytes stored as {}), {} already present",
+            pack.path.display(),
+            pack.added,
+            pack.original_bytes,
+            pack.stored_bytes,
+            pack.deduplicated
         );
     }
-    if let Some(cause) = &result.reduced_durability {
-        eprintln!(
-            "albumen: WARNING: reduced durability on this volume. The full flush was refused ({cause}) and a plain fsync was used. Commits in this pack may not survive a power loss."
-        );
-    }
-    if result.full {
-        eprintln!("albumen: the pack is full. Start another pack for the remaining files.");
-    }
-    println!(
-        "pack {}: {} added ({} bytes stored as {}), {} already present",
-        pack.display(),
-        result.added,
-        result.original_bytes,
-        result.stored_bytes,
-        result.deduplicated
-    );
     for skipped in &result.skipped {
         eprintln!("albumen: skipped {}: {}", skipped.name, skipped.reason);
     }
