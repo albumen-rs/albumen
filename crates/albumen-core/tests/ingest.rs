@@ -255,6 +255,59 @@ fn a_file_that_shrinks_is_compressed_and_random_bytes_are_stored() {
         fs::read(dir.join("out/noise.bin")).expect("read"),
         fs::read(&random).expect("read")
     );
+    assert_eq!(
+        fs::read(dir.join("out/text.txt")).expect("read"),
+        fs::read(&compressible).expect("read")
+    );
+}
+
+#[test]
+fn a_file_in_a_compressed_format_is_stored_as_is() {
+    let dir = TempDir::new("codec-precompressed");
+    // The body is highly compressible: only the format's signature keeps
+    // zstd away.
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    png.extend(vec![0; 50_000]);
+    let mut webp = b"RIFF\x00\x00\x00\x00WEBPVP8 ".to_vec();
+    webp.extend(vec![0; 50_000]);
+    // The same body under a name that promises a compressed format: the
+    // name is not looked at.
+    let mut plain = vec![0; 50_000];
+    plain[13..17].copy_from_slice(b"ftyp");
+    let png = write(&dir, "in/photo.png", &png);
+    let webp = write(&dir, "in/photo.webp", &webp);
+    let plain = write(&dir, "in/photo.heic", &plain);
+    ingest(
+        &dir.pack(),
+        &[
+            item(&png, "photo.png"),
+            item(&webp, "photo.webp"),
+            item(&plain, "photo.heic"),
+        ],
+        options(),
+    )
+    .expect("ingest");
+    let contents = albumen_core::PackReader::open(dir.pack())
+        .expect("open")
+        .read_to_end()
+        .expect("read");
+    let codec_of = |name: &str| {
+        contents
+            .entries
+            .iter()
+            .find(|e| e.name == name.as_bytes())
+            .expect("entry")
+            .codec
+    };
+    assert_eq!(codec_of("photo.png"), CodecId::Stored);
+    assert_eq!(codec_of("photo.webp"), CodecId::Stored);
+    assert_eq!(codec_of("photo.heic"), CodecId::Zstd);
+    let unpacked = unpack(&dir.pack(), &dir.join("out")).expect("unpack");
+    assert_eq!(unpacked.written.len(), 3);
+    assert_eq!(
+        fs::read(dir.join("out/photo.png")).expect("read"),
+        fs::read(&png).expect("read")
+    );
 }
 
 #[test]
