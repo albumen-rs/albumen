@@ -421,3 +421,50 @@ fn recover_on_a_healthy_pack_is_quiet_and_succeeds() {
         stderr(&output)
     );
 }
+
+#[test]
+fn packing_a_folder_twice_does_not_add_the_packs_it_made() {
+    let dir = TempDir::new("pack-own-folder");
+    make_library(&dir);
+    let folder = dir.0.to_str().expect("utf-8 path");
+    let pack = dir.join("library.mva");
+    let pack = pack.to_str().expect("utf-8 path");
+    // The first import leaves four packs in the folder. Each file is alone
+    // in its own, the target being smaller than any two.
+    let first = run(&dir, &["pack", pack, folder, "--target-size", "200"]);
+    assert_eq!(code(&first), 0, "{}", stderr(&first));
+    assert_eq!(added_in(&stdout(&first)), 4, "{}", stdout(&first));
+    assert!(dir.join("library-3.mva").is_file(), "{}", stdout(&first));
+
+    // The second finds the packs beside the photos, and adds none of them.
+    // Every photo goes to library.mva, which knows only its own: the two
+    // that are not duplicates of it are originals again.
+    let again = run(&dir, &["pack", pack, folder]);
+    for name in ["library-1.mva", "library-2.mva", "library-3.mva"] {
+        // Each is reported under its path inside the folder.
+        assert!(
+            stderr(&again).contains(&format!(
+                "{name}: it is a pack in the sequence being written"
+            )),
+            "{}",
+            stderr(&again)
+        );
+    }
+    assert_eq!(added_in(&stdout(&again)), 2, "{}", stdout(&again));
+    assert!(
+        !dir.join("library-4.mva").exists(),
+        "no pack was made for them"
+    );
+    for name in [
+        "library.mva",
+        "library-1.mva",
+        "library-2.mva",
+        "library-3.mva",
+    ] {
+        let verified = run(
+            &dir,
+            &["verify", dir.join(name).to_str().expect("utf-8 path")],
+        );
+        assert_eq!(code(&verified), 0, "{}", stderr(&verified));
+    }
+}

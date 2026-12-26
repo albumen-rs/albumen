@@ -8,7 +8,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use albumen_core::{ingest, unpack, verify, IngestItem, IngestOptions, IngestReport, PackReport};
+use albumen_core::{
+    ingest, unpack, verify, IngestItem, IngestOptions, IngestReport, PackReport, Skipped,
+};
 use albumen_format::{
     Block, CodecId, CommitRecord, Entry, ItemType, NameEncoding, MAX_COMMITTED_ENTRIES,
 };
@@ -734,4 +736,68 @@ fn a_report_says_what_is_in_the_pack() {
     assert!(text.contains("commits: 1"), "{text}");
     assert!(text.contains("1 verified, 0 failed"), "{text}");
     assert!(text.contains("result:  healthy"), "{text}");
+}
+
+#[test]
+fn a_pack_is_never_stored_in_a_pack_of_its_sequence() {
+    let dir = TempDir::new("own-packs");
+    let photo = write(&dir, "in/a.jpg", b"a photo");
+    ingest(&dir.pack(), &[item(&photo, "a.jpg")], options()).expect("ingest");
+    // A target nothing fits under sends the next original to library-1.mva.
+    ingest(
+        &dir.pack(),
+        &[item(&photo, "b.jpg")],
+        IngestOptions { target_bytes: 1 },
+    )
+    .expect("ingest");
+    assert!(dir.join("library-1.mva").is_file());
+
+    // Files that only look like packs of the sequence are originals.
+    let look_alike_1 = write(&dir, "in/library-01.mva", b"leading zero");
+    let look_alike_2 = write(&dir, "in/other/library-1.mva", b"another folder");
+    let look_alike_3 = write(&dir, "in/library-1.txt", b"another extension");
+
+    let report = ingest(
+        &dir.pack(),
+        &[
+            item(&dir.pack(), "library.mva"),
+            item(&dir.join("library-1.mva"), "library-1.mva"),
+            item(&look_alike_1, "library-01.mva"),
+            item(&look_alike_2, "other/library-1.mva"),
+            item(&look_alike_3, "library-1.txt"),
+        ],
+        options(),
+    )
+    .expect("ingest");
+
+    assert_eq!(
+        report.skipped,
+        vec![
+            Skipped {
+                name: "library.mva".into(),
+                reason: "it is a pack in the sequence being written, so it is never added".into(),
+            },
+            Skipped {
+                name: "library-1.mva".into(),
+                reason: "it is a pack in the sequence being written, so it is never added".into(),
+            },
+        ]
+    );
+    assert_eq!(only_pack(&report).added, 3);
+    let contents = albumen_core::PackReader::open(dir.pack())
+        .expect("open")
+        .read_to_end()
+        .expect("read");
+    let names: Vec<&[u8]> = contents.entries.iter().map(|e| e.name.as_slice()).collect();
+    assert_eq!(
+        names,
+        [
+            b"a.jpg".as_slice(),
+            b"library-01.mva",
+            b"other/library-1.mva",
+            b"library-1.txt"
+        ]
+    );
+    let checked = verify(&dir.pack()).expect("verify");
+    assert!(checked.is_healthy(), "{checked:?}");
 }

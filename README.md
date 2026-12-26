@@ -74,6 +74,7 @@ of the same name: `photos.mva`, then `photos-1.mva`, `photos-2.mva`. Running
 the same command again goes on where the last run stopped, so nothing is
 left for you to pack again. A file is only deduplicated against the pack it
 goes into, so a duplicate whose original is in another pack is stored again.
+You can pack the folder that holds the packs: they are skipped, never stored.
 
 Recovery never presents a file found after the damage as committed, and writes
 nothing that does not decode to its recorded hash. A pack is never repaired in

@@ -20,7 +20,9 @@ pub mod sync;
 pub mod verify;
 pub mod writer;
 
-pub use ingest::{ingest, IngestItem, IngestOptions, IngestReport, PackReport, Skipped};
+pub use ingest::{
+    ingest, is_pack_in_sequence, IngestItem, IngestOptions, IngestReport, PackReport, Skipped,
+};
 pub use names::NameError;
 pub use reader::{Frame, Item, PackReader};
 pub use recover::{recover, RecoverOptions, RecoverReport, Recovered};

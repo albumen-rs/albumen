@@ -14,11 +14,12 @@
 //!   end. If the process dies, the pack holds whole commits and nothing else.
 //! - A full pack is left alone. The next original goes into the next pack of
 //!   the same name: `photos.mva`, `photos-1.mva`, `photos-2.mva`.
+//! - A pack is never stored in itself or in another pack of its sequence.
 
 use std::collections::HashMap;
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use albumen_codecs::{codec_for, Codec, Zstd};
@@ -155,6 +156,48 @@ struct Opened {
     created: bool,
 }
 
+/// Whether `path` is the pack `first` or a later pack in its sequence.
+///
+/// Packs are named by the rule in [`pack_at`], and an import is often run
+/// over a folder that holds them. Such a file is never an original to store.
+/// Only a file with exactly such a name, in the same folder, counts: another
+/// extension, a leading zero, or any other difference makes it an ordinary
+/// file.
+#[must_use]
+pub fn is_pack_in_sequence(first: &Path, path: &Path) -> bool {
+    if !same_folder(first, path) {
+        return false;
+    }
+    let stem = first.file_stem().map(|s| s.to_string_lossy());
+    let name = path.file_stem().map(|s| s.to_string_lossy());
+    let (Some(stem), Some(name)) = (stem, name) else {
+        return false;
+    };
+    let Some(rest) = name.strip_prefix(stem.as_ref()) else {
+        return false;
+    };
+    let named_like_a_pack = rest.is_empty() || rest.strip_prefix('-').is_some_and(is_number);
+    named_like_a_pack && path.extension() == first.extension()
+}
+
+/// A number as [`pack_at`] writes it: digits only, and no leading zero.
+fn is_number(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()) && !text.starts_with('0')
+}
+
+/// Whether two paths are in the same folder, going by what each of them says.
+fn same_folder(a: &Path, b: &Path) -> bool {
+    fn folder(path: &Path) -> Option<Vec<Component<'_>>> {
+        path.parent().map(|parent| {
+            parent
+                .components()
+                .filter(|c| *c != Component::CurDir)
+                .collect()
+        })
+    }
+    matches!((folder(a), folder(b)), (Some(a), Some(b)) if a == b)
+}
+
 /// Opens the first pack from `from` on that does not exist or still has
 /// room.
 ///
@@ -274,6 +317,13 @@ impl<'a> Session<'a> {
     fn add(&mut self, items: &[IngestItem]) -> Result<(), CoreError> {
         for item in items {
             let name = item.stored_as.to_string_lossy().into_owned();
+            if is_pack_in_sequence(self.first, &item.source) {
+                self.skip(
+                    name,
+                    "it is a pack in the sequence being written, so it is never added".into(),
+                );
+                continue;
+            }
             let (name_bytes, encoding) = match path_to_name(&item.stored_as) {
                 Ok(name) => name,
                 Err(err) => {
@@ -525,4 +575,49 @@ fn modified_time(path: &Path) -> (i64, u32) {
         .map_or((0, 0), |since| {
             (since.as_secs() as i64, since.subsec_nanos())
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_pack_in_sequence;
+    use std::path::Path;
+
+    #[test]
+    fn a_pack_and_its_sequence_are_told_apart_from_other_files() {
+        let in_sequence = [
+            ("photos.mva", "photos.mva"),
+            ("photos.mva", "photos-1.mva"),
+            ("photos.mva", "photos-250.mva"),
+            ("photos.mva", "./photos-1.mva"),
+            ("trip.tar.mva", "trip.tar-2.mva"),
+            ("photos", "photos-3"),
+        ];
+        for (first, path) in in_sequence {
+            assert!(
+                is_pack_in_sequence(Path::new(first), Path::new(path)),
+                "{path}"
+            );
+        }
+
+        // Anything else is an ordinary file, and is added.
+        let not_in_sequence = [
+            ("photos.mva", "photos-01.mva"),
+            ("photos.mva", "photos-.mva"),
+            ("photos.mva", "photos-1.mvax"),
+            ("photos.mva", "photos-1.txt"),
+            ("photos.mva", "photos-1.backup.mva"),
+            ("photos.mva", "my-photos-1.mva"),
+            ("photos.mva", "photos-1a.mva"),
+            ("photos.mva", "PHOTOS-1.mva"),
+            ("other/photos.mva", "photos-1.mva"),
+            ("a/photos.mva", "b/photos-1.mva"),
+            ("photos.mva", ""),
+        ];
+        for (first, path) in not_in_sequence {
+            assert!(
+                !is_pack_in_sequence(Path::new(first), Path::new(path)),
+                "{path}"
+            );
+        }
+    }
 }

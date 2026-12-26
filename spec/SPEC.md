@@ -205,6 +205,11 @@ size and under `MAX_COMMITTED_ENTRIES`. So running the same command again
 goes on where the last run stopped, and a pack is never written to while an
 earlier one still has room. A pack is never renamed.
 
+An import is often run over the folder that holds the packs. A file with
+exactly the name of a pack of the sequence, in the pack's folder, is never
+stored: the writer skips it and reports it. A file that merely looks like
+one (another folder, another extension, a leading zero) is an original.
+
 A duplicate is an entry in the pack that holds its block, because an entry
 can only name a block in its own pack. A duplicate therefore stays in the
 pack it belongs to even once that pack is at its target size, until that
