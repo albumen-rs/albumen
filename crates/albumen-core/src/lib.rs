@@ -5,7 +5,8 @@
 //! recorded hash. [`unpack`] gives the originals back. [`report`] describes
 //! a pack's health. [`recover`] extracts what it can from a damaged pack.
 //! [`journal`] keeps the user's own work, albums, favorites, tags and
-//! captions, in a file of its own that nothing can rebuild.
+//! captions, in a file of its own that nothing can rebuild. [`thumbs`]
+//! keeps each pack's thumbnails in a sidecar file that is only a cache.
 //! [`reader`] and [`writer`] are the streaming reader and the two-barrier
 //! writer underneath them.
 //!
@@ -20,6 +21,7 @@ pub mod names;
 pub mod reader;
 pub mod recover;
 pub mod sync;
+pub mod thumbs;
 pub mod verify;
 pub mod writer;
 
@@ -32,6 +34,10 @@ pub use journal::{
 pub use names::NameError;
 pub use reader::{Frame, Item, PackReader};
 pub use recover::{recover, RecoverOptions, RecoverReport, Recovered};
+pub use thumbs::{
+    rebuild as rebuild_thumbnails, render as render_thumbnail, sidecar_path, Storage, ThumbStore,
+    ThumbnailError, ThumbnailReport, THUMBNAIL_EDGE, THUMBNAIL_QUALITY,
+};
 pub use verify::{report, unpack, verify, UnpackReport, VerifyEntry, VerifyReport};
 pub use writer::{Commit, PackWriter};
 
@@ -112,6 +118,9 @@ pub enum CoreError {
     /// Every change is one commit.
     #[error("a user-data record is waiting for its commit; commit it first")]
     RecordPendingCommit,
+    /// A thumbnail sidecar was opened for reading only.
+    #[error("the thumbnail sidecar is open for reading only")]
+    SidecarReadOnly,
     /// The journal was asked to seal. It never is.
     #[error("the journal is never sealed")]
     JournalIsNeverSealed,
