@@ -52,7 +52,7 @@ back out. All of the following follow from it:
 | Original BLAKE3     | Yes                 | The proof that a decode is correct               |
 | Codec ID and params | Yes                 | Per entry                                        |
 | Thumbnails (WebP)   | No, `<pack>.thumbs` beside the pack | Derived. Can be deleted and rebuilt (SPEC 8) |
-| Albums, favorites, tags, captions | No, `journal.mva` in the library folder | **Not rebuildable. Must be backed up.** SPEC 13, not implemented yet |
+| Albums, favorites, tags, captions | No, `journal.mva` in the library folder | **Not rebuildable. Must be backed up.** SPEC 13, ADR 0005 |
 | SQLite index        | No, separate file   | Derived. Can be deleted and rebuilt from the pack |
 
 ## Trust model

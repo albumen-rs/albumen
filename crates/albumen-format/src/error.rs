@@ -152,6 +152,46 @@ pub enum FormatError {
     /// A codec ID is not in the registry.
     #[error("unknown codec ID {0:#04x}")]
     UnknownCodec(u8),
+    /// A user-data record is well-checksummed but does not follow the rules
+    /// of section 13.
+    #[error("invalid user data at offset {offset}: {reason}")]
+    InvalidUserData {
+        /// File offset of the user-data frame.
+        offset: u64,
+        /// What is wrong.
+        reason: &'static str,
+    },
+    /// A user-data record in a file that is not marked as the journal.
+    #[error("user data at offset {offset} in a file that is not the journal")]
+    UserDataOutsideJournal {
+        /// File offset of the user-data frame.
+        offset: u64,
+    },
+    /// A block or an entry in the journal, which holds only user data.
+    #[error("frame type {item_type:#04x} at offset {offset} is not user data, in a journal")]
+    PackItemInJournal {
+        /// File offset of the frame.
+        offset: u64,
+        /// The type byte.
+        item_type: u8,
+    },
+    /// A user-data record's subject is not the one its kind and action take.
+    #[error("the subject does not go with a {action} record of kind {kind}")]
+    UserSubjectMismatch {
+        /// The record's kind.
+        kind: crate::Kind,
+        /// The record's action.
+        action: crate::Action,
+    },
+    /// Text in a user-data record is longer than allowed.
+    #[error("user text of {0} bytes is longer than allowed")]
+    UserTextTooLong(usize),
+    /// Text in a user-data record holds a NUL byte.
+    #[error("user text holds a NUL byte")]
+    UserTextHasNul,
+    /// An album's ID is 0.
+    #[error("an album's ID must not be 0")]
+    AlbumIdZero,
 }
 
 impl FormatError {
@@ -173,7 +213,10 @@ impl FormatError {
             | Self::CommitMismatch { offset }
             | Self::PendingLimit { offset }
             | Self::FramesAfterSeal { offset }
-            | Self::InvalidBlock { offset, .. } => Some(offset),
+            | Self::InvalidBlock { offset, .. }
+            | Self::InvalidUserData { offset, .. }
+            | Self::UserDataOutsideJournal { offset }
+            | Self::PackItemInJournal { offset, .. } => Some(offset),
             Self::OffsetMismatch { actual, .. } => Some(actual),
             _ => None,
         }

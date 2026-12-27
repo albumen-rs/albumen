@@ -14,7 +14,7 @@ use albumen_format::constants::{
 };
 use albumen_format::{
     encode_frame, encode_frame_header, CodecId, CommitRecord, Entry, FileHeader, FormatError,
-    ItemType, COMMIT_FLAG_SEALED, FRAME_OVERHEAD,
+    ItemType, UserRecord, COMMIT_FLAG_SEALED, FRAME_OVERHEAD,
 };
 
 use crate::sync::{durable_sync, sync_parent_dir, Durability};
@@ -63,6 +63,11 @@ pub struct PackWriter {
     /// Set when this open removed a torn tail: where the removed bytes
     /// were saved.
     rescued_tail: Option<PathBuf>,
+    /// Whether the file is the journal. A journal holds only user data,
+    /// and a pack holds none.
+    journal: bool,
+    /// A user-data record has been written and is not committed yet.
+    pending_user: bool,
 }
 
 impl PackWriter {
@@ -75,10 +80,20 @@ impl PackWriter {
     ///
     /// [`CoreError::Io`].
     pub fn create(path: impl AsRef<Path>) -> Result<Self, CoreError> {
+        Self::create_with_header(path, FileHeader::new())
+    }
+
+    /// [`PackWriter::create`], with a header the caller chooses. Only the
+    /// journal uses another one.
+    pub(crate) fn create_with_header(
+        path: impl AsRef<Path>,
+        header: FileHeader,
+    ) -> Result<Self, CoreError> {
         let file = OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(path.as_ref())?;
+        let journal = header.is_journal();
         let mut writer = Self {
             file: io::BufWriter::new(file),
             offset: 0,
@@ -93,8 +108,10 @@ impl PackWriter {
             poisoned: false,
             reduced_durability: None,
             rescued_tail: None,
+            journal,
+            pending_user: false,
         };
-        let header = FileHeader::new().encode();
+        let header = header.encode();
         writer.write(&header)?;
         writer.sync(path.as_ref())?;
         writer.offset = header.len() as u64;
@@ -103,8 +120,8 @@ impl PackWriter {
 
     /// Opens an existing pack for appending.
     ///
-    /// Walks the whole log first, and refuses a pack that is sealed or that
-    /// sets a header flag.
+    /// Walks the whole log first, and refuses a pack that is sealed, that is
+    /// the journal, or that sets a header flag.
     ///
     /// # Torn tails
     ///
@@ -127,15 +144,44 @@ impl PackWriter {
     /// [`CoreError::NotWritable`], [`CoreError::Format`] for the file
     /// header, or [`CoreError::Io`].
     pub fn open(path: impl AsRef<Path>) -> Result<Self, CoreError> {
+        Self::open_where(path, |replay| {
+            if replay.header.is_journal() {
+                return Err(NotWritable::Journal(replay.header.flags).into());
+            }
+            if !replay.header.is_writable() {
+                return Err(NotWritable::ReadOnlyFlags(replay.header.flags).into());
+            }
+            if replay.sealed {
+                return Err(NotWritable::Sealed.into());
+            }
+            Ok(())
+        })
+    }
+
+    /// [`PackWriter::open`] for the journal: the file must carry the journal
+    /// flag, whatever else its header says, and is never sealed. Only
+    /// [`PackWriter::add_user_record`] may be written to the result. The
+    /// torn-tail rules are the pack's, unchanged: a change that was
+    /// interrupted is not committed, and its frame is saved before it is cut.
+    pub(crate) fn open_journal(path: impl AsRef<Path>) -> Result<Self, CoreError> {
+        Self::open_where(path, |replay| {
+            if replay.header.is_journal() {
+                Ok(())
+            } else {
+                Err(NotWritable::NotAJournal(replay.header.flags).into())
+            }
+        })
+    }
+
+    /// Opens a file for appending once `check` has accepted the walk of it.
+    fn open_where(
+        path: impl AsRef<Path>,
+        check: impl FnOnce(&albumen_format::Replay) -> Result<(), CoreError>,
+    ) -> Result<Self, CoreError> {
         let path = path.as_ref();
         let mut file = OpenOptions::new().read(true).write(true).open(path)?;
         let replay = PackReader::new(&mut file)?.read_to_end()?;
-        if !replay.header.is_writable() {
-            return Err(NotWritable::ReadOnlyFlags(replay.header.flags).into());
-        }
-        if replay.sealed {
-            return Err(NotWritable::Sealed.into());
-        }
+        check(&replay)?;
 
         let committed_end = replay.committed_end;
         let file_len = file.metadata()?.len();
@@ -192,7 +238,15 @@ impl PackWriter {
             poisoned: false,
             reduced_durability: reduced,
             rescued_tail,
+            journal: replay.header.is_journal(),
+            pending_user: false,
         })
+    }
+
+    /// Whether this writer is writing the journal.
+    #[must_use]
+    pub const fn is_journal(&self) -> bool {
+        self.journal
     }
 
     /// How many entries are committed in this pack.
@@ -268,6 +322,9 @@ impl PackWriter {
         data: &[u8],
     ) -> Result<u64, CoreError> {
         self.check()?;
+        if self.journal {
+            return Err(CoreError::JournalHoldsNoOriginals);
+        }
         if params.len() > MAX_CODEC_PARAMS_LEN {
             return Err(FormatError::CodecParamsTooLong(params.len()).into());
         }
@@ -331,6 +388,9 @@ impl PackWriter {
     /// entry is not valid. Nothing is written in any of those cases.
     pub fn add_entry(&mut self, entry: &Entry) -> Result<u64, CoreError> {
         self.check()?;
+        if self.journal {
+            return Err(CoreError::JournalHoldsNoOriginals);
+        }
         if !self.known_blocks.contains(&entry.block_offset) {
             return Err(CoreError::EntryWithoutBlock {
                 block_offset: entry.block_offset,
@@ -354,6 +414,37 @@ impl PackWriter {
         Ok(offset)
     }
 
+    /// Adds one user-data record to the journal, to be made durable by the
+    /// next [`Self::commit`]. Nothing else may be pending.
+    ///
+    /// # Errors
+    ///
+    /// [`CoreError::JournalHoldsNoOriginals`] on a file that is not the
+    /// journal, [`CoreError::Format`] if the record does not follow the
+    /// rules, or [`CoreError::WriterPoisoned`] after an earlier failure.
+    pub(crate) fn add_user_record(&mut self, record: &UserRecord) -> Result<u64, CoreError> {
+        self.check()?;
+        if !self.journal {
+            return Err(CoreError::PackHoldsNoUserData);
+        }
+        // A commit record's entry count does not count it, and a second
+        // record waits for the first one's commit.
+        if self.pending_user {
+            return Err(CoreError::RecordPendingCommit);
+        }
+        let payload = record.encode()?;
+        let offset = self.offset;
+        let frame = encode_frame(ItemType::UserData.to_u8(), 0, offset, &payload);
+        if let Err(err) = self.file.write_all(&frame) {
+            self.poisoned = true;
+            return Err(err.into());
+        }
+        self.commit_hasher.update(&frame);
+        self.pending_user = true;
+        self.offset += frame.len() as u64;
+        Ok(offset)
+    }
+
     /// Makes everything added since the last commit durable.
     ///
     /// # Errors
@@ -369,6 +460,9 @@ impl PackWriter {
     ///
     /// As [`Self::commit`].
     pub fn seal(&mut self) -> Result<Commit, CoreError> {
+        if self.journal {
+            return Err(CoreError::JournalIsNeverSealed);
+        }
         self.finish_commit(true)
     }
 
@@ -410,6 +504,7 @@ impl PackWriter {
         self.pending_bytes = 0;
         self.pending_first = None;
         self.commit_hasher = blake3::Hasher::new();
+        self.pending_user = false;
         self.sealed = sealed;
         self.offset += frame.len() as u64;
         Ok(commit)

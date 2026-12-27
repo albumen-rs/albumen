@@ -875,6 +875,7 @@ Rules:
 - An album's ID is chosen by the writer when the album is created. It **must
   not** be 0 and **must not** be an ID already in use.
 - Removing an album removes its members too.
+- A caption has no action `remove`: an empty caption is what removes it.
 - Any other kind or action is invalid, and the reader **must** refuse the
   journal there.
 

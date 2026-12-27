@@ -11,7 +11,8 @@ use std::path::Path;
 use albumen_format::constants::MAX_CODEC_PARAMS_LEN;
 use albumen_format::{
     classify, frame_length, Block, CommitRecord, Entry, FileHeader, FormatError, FrameHeader,
-    ItemType, LogWalk, Replay, TypeClass, FILE_HEADER_SIZE, FRAME_HEADER_SIZE, FRAME_MAGIC,
+    ItemType, LogWalk, Replay, TypeClass, UserRecord, FILE_HEADER_SIZE, FRAME_HEADER_SIZE,
+    FRAME_MAGIC,
 };
 
 use crate::CoreError;
@@ -48,6 +49,13 @@ pub enum Item {
         offset: u64,
         /// The record.
         record: CommitRecord,
+    },
+    /// A user-data record. Only a journal holds these.
+    UserData {
+        /// File offset of the frame.
+        offset: u64,
+        /// The record.
+        record: UserRecord,
     },
     /// A frame of a type this version does not define, skipped by its
     /// length.
@@ -189,7 +197,7 @@ impl<R: Read + Seek> PackReader<R> {
         // verified as it streams past and only its first bytes are kept.
         let materialize = matches!(
             class,
-            TypeClass::Known(ItemType::Entry | ItemType::CommitRecord)
+            TypeClass::Known(ItemType::Entry | ItemType::CommitRecord | ItemType::UserData)
         );
         let is_block = matches!(class, TypeClass::Known(ItemType::Block));
 
@@ -247,7 +255,10 @@ impl<R: Read + Seek> PackReader<R> {
         }
         if streamed {
             self.feed(item_type, &checksum);
-        } else if class == TypeClass::Known(ItemType::Entry) {
+        } else if matches!(
+            class,
+            TypeClass::Known(ItemType::Entry | ItemType::UserData)
+        ) {
             self.feed(item_type, &header);
             self.feed(item_type, &payload);
             self.feed(item_type, &checksum);
@@ -274,6 +285,10 @@ impl<R: Read + Seek> PackReader<R> {
             TypeClass::Known(ItemType::CommitRecord) => Item::CommitRecord {
                 offset: pos,
                 record: CommitRecord::decode(&payload).map_err(CoreError::Format)?,
+            },
+            TypeClass::Known(ItemType::UserData) => Item::UserData {
+                offset: pos,
+                record: UserRecord::decode(&payload).map_err(CoreError::Format)?,
             },
             _ => Item::Ancillary {
                 offset: pos,
@@ -429,7 +444,7 @@ impl<R: Read + Seek> PackReader<R> {
         let payload_len = frame_len - FRAME_HEADER_SIZE - 32;
         let keep_whole = matches!(
             classify(frame_header.item_type),
-            TypeClass::Known(ItemType::Entry | ItemType::CommitRecord)
+            TypeClass::Known(ItemType::Entry | ItemType::CommitRecord | ItemType::UserData)
         );
 
         let mut hasher = blake3::Hasher::new();
@@ -496,7 +511,9 @@ impl<R: Read + Seek> PackReader<R> {
             }
             let mut data = std::mem::take(&mut carry);
             data.extend_from_slice(&buf[..got]);
-            let last_start = data.len().saturating_sub(magic.len()) + 1;
+            // Start positions at which a whole magic fits: none when fewer
+            // than four bytes remain after the damage.
+            let last_start = (data.len() + 1).saturating_sub(magic.len());
             for i in 0..last_start {
                 if data[i..i + magic.len()] == magic {
                     let at = base + i as u64;

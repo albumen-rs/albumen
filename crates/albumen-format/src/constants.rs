@@ -57,6 +57,13 @@ pub const MAX_ENTRY_PAYLOAD_LEN: u32 = 8 * 1024;
 /// Exact payload length of a commit record frame.
 pub const COMMIT_RECORD_PAYLOAD_LEN: usize = 64;
 
+/// Longest payload of a user-data record frame.
+pub const MAX_USER_RECORD_LEN: u32 = 8 * 1024;
+
+/// Longest text field (a tag, a caption, an album name) in a user-data
+/// record, in bytes.
+pub const MAX_USER_TEXT_LEN: usize = 4096;
+
 /// Longest payload of a block frame. The payload length is a `u32`.
 pub const MAX_BLOCK_PAYLOAD_LEN: u32 = u32::MAX;
 
@@ -69,7 +76,7 @@ pub const MAX_COMMITTED_ENTRIES: usize = 65_536;
 /// The high bit of a frame type: "must understand".
 pub const MUST_UNDERSTAND_BIT: u8 = 0x80;
 
-/// The three frame types this version defines.
+/// The frame types this version defines.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum ItemType {
@@ -79,6 +86,8 @@ pub enum ItemType {
     Entry = 0x82,
     /// The frame that makes a commit durable.
     CommitRecord = 0x83,
+    /// One change to the user's work. Only a journal holds these.
+    UserData = 0x84,
 }
 
 impl ItemType {
@@ -95,6 +104,7 @@ impl ItemType {
             0x81 => Some(Self::Block),
             0x82 => Some(Self::Entry),
             0x83 => Some(Self::CommitRecord),
+            0x84 => Some(Self::UserData),
             _ => None,
         }
     }
@@ -106,6 +116,7 @@ impl ItemType {
             Self::Block => MAX_BLOCK_PAYLOAD_LEN,
             Self::Entry => MAX_ENTRY_PAYLOAD_LEN,
             Self::CommitRecord => COMMIT_RECORD_PAYLOAD_LEN as u32,
+            Self::UserData => MAX_USER_RECORD_LEN,
         }
     }
 }

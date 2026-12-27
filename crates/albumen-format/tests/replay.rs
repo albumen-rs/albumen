@@ -41,8 +41,13 @@ impl Default for PackBuilder {
 
 impl PackBuilder {
     fn new() -> Self {
+        Self::with_header(FileHeader::new())
+    }
+
+    /// A builder whose file header is `header`: a pack's, or a journal's.
+    fn with_header(header: FileHeader) -> Self {
         Self {
-            bytes: FileHeader::new().encode().to_vec(),
+            bytes: header.encode().to_vec(),
             hasher: blake3::Hasher::new(),
             pending_first: None,
             pending_count: 0,
@@ -323,8 +328,19 @@ fn bit_flip_at_every_offset_leaves_a_clean_prefix() {
             if index < 32 {
                 // The file header: either refused, or the 16 padding bytes,
                 // or a reader-safe flag that only makes the pack read-only.
+                // The one exception is the journal flag, which turns the
+                // file into a journal: its first block is then damage.
                 match result {
                     Err(_) => {}
+                    Ok(result) if result.is_journal() => {
+                        assert_eq!((index, bit), (14, 1), "{what}");
+                        assert_eq!(result.entries, vec![], "{what}");
+                        assert_eq!(result.commits, 0, "{what}");
+                        assert!(matches!(
+                            result.damage,
+                            Some(FormatError::PackItemInJournal { offset: 32, .. })
+                        ));
+                    }
                     Ok(result) => {
                         assert_eq!(result.entries, full.entries, "{what}");
                         if (14..16).contains(&index) {
@@ -477,7 +493,7 @@ fn unknown_ancillary_frame_is_skipped_and_still_hashed() {
 #[test]
 fn unknown_critical_frame_stops_the_walk() {
     let mut pack = sample_pack();
-    let at = pack.frame(0x84, b"some future critical record");
+    let at = pack.frame(0x85, b"some future critical record");
     let block = pack.block(CodecId::Stored, b"later");
     pack.entry(block, CodecId::Stored, b"later.jpg", b"later");
     pack.commit();
@@ -492,7 +508,7 @@ fn unknown_critical_frame_stops_the_walk() {
         result.damage,
         Some(FormatError::UnknownCritical {
             offset: at,
-            item_type: 0x84,
+            item_type: 0x85,
         })
     );
     assert_eq!(result.recovery_start(), Some(at));

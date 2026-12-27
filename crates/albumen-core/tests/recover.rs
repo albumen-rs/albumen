@@ -232,7 +232,7 @@ fn recovery_stops_at_an_unknown_critical_frame_unless_told_to_skip_it() {
     let mut bytes = fs::read(&pack).expect("read");
     let critical_at = bytes.len() as u64;
     bytes.extend_from_slice(&encode_frame(
-        0x84,
+        0x85,
         0,
         critical_at,
         b"a kind of frame this tool does not know",

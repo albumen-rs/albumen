@@ -21,7 +21,7 @@ use crate::constants::{
 use crate::error::FormatError;
 use crate::file_header::FileHeader;
 use crate::frame::{payload_checksum, FrameHeader};
-use crate::{Block, CommitRecord, Entry, ItemType};
+use crate::{Block, CommitRecord, Entry, ItemType, UserRecord};
 
 /// The result of replaying a pack.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,6 +30,9 @@ pub struct Replay {
     pub header: FileHeader,
     /// Every committed entry, in log order.
     pub entries: Vec<Entry>,
+    /// Every committed user-data record of a journal, in log order. Always
+    /// empty for a pack of originals.
+    pub user_records: Vec<UserRecord>,
     /// How many commits were validated.
     pub commits: u64,
     /// Whether the last validated commit sealed the pack.
@@ -37,6 +40,10 @@ pub struct Replay {
     /// Entries of a commit whose commit record was never validated, because
     /// the file ends inside that commit. Never part of `entries`.
     pub pending: Vec<Entry>,
+    /// User-data records of a commit whose commit record was never
+    /// validated, because the file ends inside that commit: a change that
+    /// was interrupted. Never part of `user_records`.
+    pub pending_user_records: Vec<UserRecord>,
     /// Where the walk stopped, if the log is damaged before its end. `None`
     /// means the whole file was walked.
     pub damage: Option<FormatError>,
@@ -62,6 +69,12 @@ impl Replay {
     #[must_use]
     pub const fn is_read_only(&self) -> bool {
         !self.header.is_writable()
+    }
+
+    /// Whether the file is the user-data journal.
+    #[must_use]
+    pub const fn is_journal(&self) -> bool {
+        self.header.is_journal()
     }
 }
 
@@ -111,17 +124,22 @@ pub fn replay(bytes: &[u8]) -> Result<Replay, FormatError> {
 pub struct LogWalk {
     header: FileHeader,
     entries: Vec<Entry>,
+    user_records: Vec<UserRecord>,
     commits: u64,
     sealed: bool,
     committed_end: u64,
     pending: Vec<(u64, Entry)>,
     pending_bytes: usize,
+    pending_user_records: Vec<UserRecord>,
     block_codecs: HashMap<u64, crate::CodecId>,
     commit_hasher: Hasher,
 }
 
 impl LogWalk {
     /// Starts a walk from a pack's first 32 bytes.
+    ///
+    /// The walk keeps the header's journal flag: a journal holds only
+    /// user-data records, and only a journal holds them.
     ///
     /// # Errors
     ///
@@ -134,11 +152,13 @@ impl LogWalk {
         Ok(Self {
             header,
             entries: Vec::new(),
+            user_records: Vec::new(),
             commits: 0,
             sealed: false,
             committed_end: FILE_HEADER_SIZE as u64,
             pending: Vec::new(),
             pending_bytes: 0,
+            pending_user_records: Vec::new(),
             block_codecs: HashMap::new(),
             commit_hasher: Hasher::new(),
         })
@@ -148,6 +168,12 @@ impl LogWalk {
     #[must_use]
     pub const fn header(&self) -> FileHeader {
         self.header
+    }
+
+    /// Whether the file being walked is the journal.
+    #[must_use]
+    pub const fn is_journal(&self) -> bool {
+        self.header.is_journal()
     }
 
     /// How many commits have been validated so far.
@@ -234,6 +260,7 @@ impl LogWalk {
     ) -> Result<(), FormatError> {
         match classify(item_type) {
             TypeClass::Known(ItemType::Block) => {
+                self.refuse_pack_item_in_journal(item_type, offset)?;
                 let block = Block::decode(payload).map_err(|err| FormatError::InvalidBlock {
                     offset,
                     reason: match err {
@@ -247,6 +274,7 @@ impl LogWalk {
                 self.block_codecs.insert(offset, block.codec);
             }
             TypeClass::Known(ItemType::Entry) => {
+                self.refuse_pack_item_in_journal(item_type, offset)?;
                 let entry = Entry::decode_at(payload, offset)?;
                 match self.block_codecs.get(&entry.block_offset) {
                     Some(codec) if *codec == entry.codec => {}
@@ -271,6 +299,13 @@ impl LogWalk {
             }
             TypeClass::Known(ItemType::CommitRecord) => {
                 let record = CommitRecord::decode_at(payload, offset)?;
+                if self.is_journal() && record.flags & COMMIT_FLAG_SEALED != 0 {
+                    // Section 13: the journal is never sealed.
+                    return Err(FormatError::InvalidCommitRecord {
+                        offset,
+                        reason: "a journal is never sealed",
+                    });
+                }
                 check_commit(
                     &record,
                     &self.pending,
@@ -283,10 +318,18 @@ impl LogWalk {
                 self.entries
                     .extend(self.pending.drain(..).map(|(_, entry)| entry));
                 self.pending_bytes = 0;
+                self.user_records.append(&mut self.pending_user_records);
                 self.committed_end = offset + frame_len as u64;
                 if self.entries.len() > MAX_COMMITTED_ENTRIES {
                     return Err(FormatError::TooManyEntries);
                 }
+            }
+            TypeClass::Known(ItemType::UserData) => {
+                if !self.is_journal() {
+                    return Err(FormatError::UserDataOutsideJournal { offset });
+                }
+                let record = UserRecord::decode_at(payload, offset)?;
+                self.pending_user_records.push(record);
             }
             TypeClass::Ancillary => {}
             TypeClass::Critical | TypeClass::Invalid => {
@@ -294,6 +337,16 @@ impl LogWalk {
             }
         }
         Ok(())
+    }
+
+    /// A journal holds only user data: a block or an entry in one is damage
+    /// from that frame on.
+    fn refuse_pack_item_in_journal(&self, item_type: u8, offset: u64) -> Result<(), FormatError> {
+        if self.is_journal() {
+            Err(FormatError::PackItemInJournal { offset, item_type })
+        } else {
+            Ok(())
+        }
     }
 
     /// Feeds a frame's bytes to the commit checksum.
@@ -330,6 +383,8 @@ impl LogWalk {
             header: self.header,
             pending: self.pending.drain(..).map(|(_, entry)| entry).collect(),
             entries: self.entries,
+            user_records: self.user_records,
+            pending_user_records: self.pending_user_records,
             commits: self.commits,
             sealed: self.sealed,
             committed_end: self.committed_end,
@@ -350,7 +405,12 @@ fn check_commit(
     let sequence_ok = record.sequence == expected_sequence;
     let count_ok = count == pending.len();
     let checksum_ok = record.commit_checksum == *commit_hasher.finalize().as_bytes();
-    let first_ok = count == 0 || record.first_entry_offset == pending[0].0;
+    // `pending.first` and not `pending[0]`: a record may claim entries when
+    // none are pending. That is a mismatch, never a panic.
+    let first_ok = count == 0
+        || pending
+            .first()
+            .is_some_and(|first| first.0 == record.first_entry_offset);
     if sequence_ok && count_ok && checksum_ok && first_ok {
         Ok(())
     } else {
