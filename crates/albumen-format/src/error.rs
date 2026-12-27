@@ -192,6 +192,18 @@ pub enum FormatError {
     /// An album's ID is 0.
     #[error("an album's ID must not be 0")]
     AlbumIdZero,
+    /// A thumbnail record in a sidecar declares an image longer than the cap.
+    #[error(
+        "a thumbnail record declares {len} image bytes, more than the cap of {}",
+        crate::constants::MAX_THUMBNAIL_LEN
+    )]
+    ThumbnailTooLong {
+        /// The declared length.
+        len: u32,
+    },
+    /// A thumbnail record's image does not match its checksum.
+    #[error("thumbnail record checksum mismatch")]
+    BadThumbnailChecksum,
 }
 
 impl FormatError {

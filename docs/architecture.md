@@ -23,8 +23,8 @@ flow of data through them. Status: pre-alpha, most of it is stubs.
 | ---------------- | ----------------------------------------------------------------- | ----------------------------------- |
 | `albumen-format` | On-disk layout: constants, frame, block, entry, commit record, and an in-memory log replay. No codecs. | `blake3`, `thiserror`               |
 | `albumen-codecs` | One module per codec. Transforms bytes, knows nothing about packs. | `albumen-format`, `zstd`, `lepton_jpeg`, `thiserror` |
-| `albumen-core`   | Reading and writing packs, then ingest, dedupe, verify, unpack, report, recover. | `albumen-format`, `albumen-codecs`, `blake3`, `thiserror` |
-| `albumen-cli`    | `albumen` binary: `pack`, `unpack`, `verify`, `recover`, `report`, `version`. | `albumen-core`, `albumen-format`, `clap` |
+| `albumen-core`   | Reading and writing packs, then ingest, dedupe, verify, unpack, report, recover, the journal, and the thumbnail sidecar beside each pack. | `albumen-format`, `albumen-codecs`, `blake3`, `image`, `image-webp`, `thiserror` |
+| `albumen-cli`    | `albumen` binary: `pack`, `unpack`, `verify`, `recover`, `report`, `journal`, `thumbnails`, `version`. | `albumen-core`, `albumen-format`, `clap` |
 | `albumen-bench`  | Benchmark harness (placeholder).                                  | none yet                            |
 | `app/`           | Tauri + React desktop shell (placeholder, Phase 3).               | none yet                            |
 
@@ -51,7 +51,7 @@ back out. All of the following follow from it:
 | Original name, size, timestamps | Yes      | Entry table                                      |
 | Original BLAKE3     | Yes                 | The proof that a decode is correct               |
 | Codec ID and params | Yes                 | Per entry                                        |
-| Thumbnails (WebP)   | No, `<pack>.thumbs` beside the pack | Derived. Can be deleted and rebuilt (SPEC 8) |
+| Thumbnails (WebP)   | No, `<pack>.thumbs` beside the pack | Derived. Can be deleted and rebuilt (SPEC 8, ADR 0004) |
 | Albums, favorites, tags, captions | No, `journal.mva` in the library folder | **Not rebuildable. Must be backed up.** SPEC 13, ADR 0005 |
 | SQLite index        | No, separate file   | Derived. Can be deleted and rebuilt from the pack |
 

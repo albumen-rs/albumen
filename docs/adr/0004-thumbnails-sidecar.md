@@ -1,6 +1,6 @@
 # ADR 0004: Thumbnails in a sidecar file
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-27
 
 ## Context
@@ -72,6 +72,27 @@ Three rules keep it simple:
   Albumen does not have yet; choosing them is left to the implementation's
   pull request.
 - The pack is unchanged. No frame type, no flag, no version change.
+
+## What the implementation chose
+
+- **Decoders and encoder.** The `image` crate (0.25) decodes JPEG, PNG, GIF
+  and WebP, and `image-webp` (0.2), which `image` already depends on,
+  encodes lossy WebP. Both are pure Rust and MIT OR Apache-2.0, so the
+  workspace keeps `#![forbid(unsafe_code)]` and no C library. The `webp`
+  crate was not taken: it vendors a libwebp from 2020.
+- **Quality 80, lossy.** On 638 real photographs a thumbnail was 7.4 KB on
+  average and 48 KB at most, against the 256 KiB cap, and took about 50 ms
+  to make (2.2 s for a 58 MP one). Orientation tags 2 to 8 are applied from
+  EXIF.
+- **An original is checked before anything is made from it.** A rebuild
+  decodes each entry and compares it with its recorded hash first. A
+  thumbnail made from damaged bytes would otherwise be cached under a good
+  original's key for as long as the file lives.
+- **What is not an image is skipped, not a failure.** A pack may hold
+  anything. HEIC and HEIF get no thumbnail yet: there is no decoder for them
+  that meets the licence and `unsafe` rules above.
+- **A run that appends nothing still makes the file whole**, so a torn tail
+  does not outlive the `build` that looked at it.
 
 ## Still open
 

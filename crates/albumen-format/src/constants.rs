@@ -73,6 +73,10 @@ pub const MAX_PENDING_ENTRIES_BYTES: usize = 1024 * 1024;
 /// Most committed entries one pack may hold.
 pub const MAX_COMMITTED_ENTRIES: usize = 65_536;
 
+/// Longest thumbnail image one record of a `<pack>.thumbs` sidecar may
+/// hold (SPEC 8).
+pub const MAX_THUMBNAIL_LEN: u32 = 256 * 1024;
+
 /// The high bit of a frame type: "must understand".
 pub const MUST_UNDERSTAND_BIT: u8 = 0x80;
 

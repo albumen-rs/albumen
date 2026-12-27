@@ -19,6 +19,7 @@ pub mod error;
 pub mod file_header;
 pub mod frame;
 pub mod log;
+pub mod thumbs;
 pub mod user_data;
 
 pub use block::Block;
@@ -27,14 +28,18 @@ pub use constants::{
     classify, payload_cap, ItemType, TypeClass, COMMIT_RECORD_PAYLOAD_LEN, EXTENSION,
     FILE_HEADER_SIZE, FORMAT_VERSION, FRAME_HEADER_SIZE, FRAME_MAGIC, FRAME_OVERHEAD, MAGIC,
     MAX_BLOCK_PAYLOAD_LEN, MAX_CODEC_PARAMS_LEN, MAX_COMMITTED_ENTRIES, MAX_ENTRY_PAYLOAD_LEN,
-    MAX_NAME_LEN, MAX_PENDING_ENTRIES_BYTES, MAX_USER_RECORD_LEN, MAX_USER_TEXT_LEN,
-    MUST_UNDERSTAND_BIT,
+    MAX_NAME_LEN, MAX_PENDING_ENTRIES_BYTES, MAX_THUMBNAIL_LEN, MAX_USER_RECORD_LEN,
+    MAX_USER_TEXT_LEN, MUST_UNDERSTAND_BIT,
 };
 pub use entry::{validate_name, Entry, NameEncoding, OptionalField};
 pub use error::FormatError;
 pub use file_header::{FileHeader, FILE_HEADER_FLAG_JOURNAL, FILE_HEADER_FLAG_OPTIONAL_INDEX};
 pub use frame::{encode_frame, encode_frame_header, FrameHeader};
 pub use log::{frame_length, replay, LogWalk, Replay};
+pub use thumbs::{
+    decode_thumbnail_record, encode_thumbnail_record, is_thumbs_header, ThumbnailRecord,
+    THUMBS_HEADER, THUMBS_HEADER_LEN, THUMBS_MAGIC, THUMBS_RECORD_OVERHEAD, THUMBS_VERSION,
+};
 pub use user_data::{Action, Kind, Subject, UserRecord};
 
 /// Identifier of the codec used to encode a block's payload.
