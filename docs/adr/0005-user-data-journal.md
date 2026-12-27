@@ -1,6 +1,6 @@
 # ADR 0005: A journal for user data, in the user's documents
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-27
 
 ## Context
@@ -90,6 +90,13 @@ final state of 50,000 photographs with tags and captions is about 5 MB.
 - A journal written by a tool that knows type `0x84` is refused by a tool
   that does not, as any unknown critical type is. That is right for data
   that must not be silently dropped.
+- Implemented: `albumen_format::UserRecord`, `albumen_core::Journal` and
+  `UserState`, and `albumen journal` (`show`, `export`, `tag`, `untag`,
+  `favorite`, `unfavorite`, `caption`, `album`, `album-add`, `album-remove`,
+  `album-delete`). Two rules are the command line's, not the format's: a
+  tag or an album name may not be empty, and an album command needs an
+  album that exists. A reader refuses the action "remove" for a caption,
+  because the table in `SPEC.md` section 13 gives it "set" only.
 
 ## Still open
 

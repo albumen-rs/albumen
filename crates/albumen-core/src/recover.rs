@@ -187,9 +187,10 @@ fn scan_past_damage<R: std::io::Read + std::io::Seek>(
                 pos = skip(reader, header.offset)?;
                 continue;
             }
-            TypeClass::Known(ItemType::Block | ItemType::CommitRecord) => {
+            TypeClass::Known(ItemType::Block | ItemType::CommitRecord | ItemType::UserData) => {
                 // Verified by `frame_at`, then not needed here: an entry
-                // names its block by offset, and `restore` reads it.
+                // names its block by offset, and `restore` reads it. User
+                // data says nothing about any entry, so it is stepped over.
                 match reader.frame_at(header.offset) {
                     Ok(frame) => pos = header.offset + frame.frame_len as u64,
                     Err(_) => pos = header.offset + 1,

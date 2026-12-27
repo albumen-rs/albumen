@@ -323,14 +323,14 @@ mod tests {
             offset: 32,
             payload_len,
         };
-        for known in [0x81u8, 0x82, 0x83, 0x01, 0x7F] {
+        for known in [0x81u8, 0x82, 0x83, 0x84, 0x01, 0x7F] {
             header(known, 0).check_type_and_length().expect("allowed");
         }
         assert_eq!(
             header(0x00, 0).check_type_and_length(),
             Err(FormatError::InvalidType { offset: 32 })
         );
-        for critical in [0x84u8, 0xC0, 0xFF] {
+        for critical in [0x85u8, 0xC0, 0xFF] {
             assert_eq!(
                 header(critical, 0).check_type_and_length(),
                 Err(FormatError::UnknownCritical {
@@ -363,6 +363,18 @@ mod tests {
                 item_type: 0x83,
                 len: 65,
                 cap: 64,
+            })
+        );
+        header(0x84, 8 * 1024)
+            .check_type_and_length()
+            .expect("within the cap");
+        assert_eq!(
+            header(0x84, 8 * 1024 + 1).check_type_and_length(),
+            Err(FormatError::PayloadTooLarge {
+                offset: 32,
+                item_type: 0x84,
+                len: 8 * 1024 + 1,
+                cap: 8 * 1024,
             })
         );
     }

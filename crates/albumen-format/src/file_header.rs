@@ -7,6 +7,11 @@ use crate::error::FormatError;
 /// not set it in this version.
 pub const FILE_HEADER_FLAG_OPTIONAL_INDEX: u16 = 1 << 0;
 
+/// Header flag bit 1: the file is the user-data journal. It holds only
+/// user-data records and commit records (`spec/SPEC.md` section 13). A
+/// writer of originals must refuse it; the journal writer must require it.
+pub const FILE_HEADER_FLAG_JOURNAL: u16 = 1 << 1;
+
 /// Bits 8 to 15: reader-affecting features. A reader must refuse the pack.
 const READER_AFFECTING_MASK: u16 = 0xFF00;
 
@@ -27,6 +32,21 @@ impl FileHeader {
             format_version: FORMAT_VERSION,
             flags: 0,
         }
+    }
+
+    /// A header for a new journal: the pack's header with the journal flag.
+    #[must_use]
+    pub const fn journal() -> Self {
+        Self {
+            format_version: FORMAT_VERSION,
+            flags: FILE_HEADER_FLAG_JOURNAL,
+        }
+    }
+
+    /// Whether the file is the user-data journal.
+    #[must_use]
+    pub const fn is_journal(&self) -> bool {
+        self.flags & FILE_HEADER_FLAG_JOURNAL != 0
     }
 
     /// Serialises the header.

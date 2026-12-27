@@ -4,6 +4,8 @@
 //! one is full. [`verify`] checks that every entry decodes back to its
 //! recorded hash. [`unpack`] gives the originals back. [`report`] describes
 //! a pack's health. [`recover`] extracts what it can from a damaged pack.
+//! [`journal`] keeps the user's own work, albums, favorites, tags and
+//! captions, in a file of its own that nothing can rebuild.
 //! [`reader`] and [`writer`] are the streaming reader and the two-barrier
 //! writer underneath them.
 //!
@@ -13,6 +15,7 @@
 #![warn(missing_docs)]
 
 pub mod ingest;
+pub mod journal;
 pub mod names;
 pub mod reader;
 pub mod recover;
@@ -22,6 +25,9 @@ pub mod writer;
 
 pub use ingest::{
     ingest, is_pack_in_sequence, IngestItem, IngestOptions, IngestReport, PackReport, Skipped,
+};
+pub use journal::{
+    copy_journal, read_journal, read_journal_from, Journal, JournalContents, UserState,
 };
 pub use names::NameError;
 pub use reader::{Frame, Item, PackReader};
@@ -38,6 +44,12 @@ pub enum NotWritable {
     /// The file header sets a flag, so the pack may only be read.
     #[error("the pack's header sets flags ({0:#06x}), so it may only be read")]
     ReadOnlyFlags(u16),
+    /// The file is the user-data journal. Originals are never stored in it.
+    #[error("the file is the user-data journal (flags {0:#06x}): originals are not stored in it")]
+    Journal(u16),
+    /// The file is not the user-data journal. User data is only written to one.
+    #[error("the file is not the user-data journal (flags {0:#06x}): its header does not mark it as one")]
+    NotAJournal(u16),
     /// The log is damaged. A writer must not append to it.
     #[error("the pack is damaged and cannot be written to: {0}")]
     Damaged(#[from] albumen_format::FormatError),
@@ -90,4 +102,17 @@ pub enum CoreError {
     /// A codec refused the bytes it was given.
     #[error("codec error: {0}")]
     Codec(#[from] albumen_codecs::CodecError),
+    /// Originals were added to the journal, which holds only user data.
+    #[error("the journal holds only user data: originals go in a pack")]
+    JournalHoldsNoOriginals,
+    /// User data was added to a pack. It goes in the journal.
+    #[error("a pack holds no user data: it goes in the journal")]
+    PackHoldsNoUserData,
+    /// A second user-data record was added before the first was committed.
+    /// Every change is one commit.
+    #[error("a user-data record is waiting for its commit; commit it first")]
+    RecordPendingCommit,
+    /// The journal was asked to seal. It never is.
+    #[error("the journal is never sealed")]
+    JournalIsNeverSealed,
 }

@@ -2,8 +2,9 @@
 //!
 //! `pack` adds originals to a pack, `unpack` gives them back, `verify`
 //! checks that every entry still decodes to its recorded hash, `recover`
-//! extracts what it can from a damaged pack, and `report` describes a pack's
-//! health.
+//! extracts what it can from a damaged pack, `report` describes a pack's
+//! health, and `journal` keeps the user's own work (tags, favorites,
+//! captions, albums) in the one file that cannot be rebuilt.
 //!
 //! Exit status: `0` when everything asked for succeeded, `1` when anything
 //! was skipped, failed, or did not verify, `2` for a command-line error.
@@ -15,7 +16,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use albumen_core::{ingest, report, unpack, verify, IngestItem, IngestOptions, NotWritable};
+use albumen_core::{
+    ingest, report, unpack, verify, IngestItem, IngestOptions, NotWritable, UserState,
+};
 use albumen_format::{EXTENSION, FORMAT_VERSION};
 use clap::{Parser, Subcommand};
 
@@ -78,8 +81,100 @@ enum Command {
         /// Pack to report on.
         pack: PathBuf,
     },
+    /// Keep the user's own work: tags, favorites, captions and albums.
+    ///
+    /// It lives in one journal file, which cannot be rebuilt and must be
+    /// backed up. Every change is made durable before the command returns.
+    Journal {
+        /// The journal file, `journal.mva` in the library folder. Created
+        /// on the first change.
+        #[arg(value_name = "JOURNAL")]
+        journal: PathBuf,
+        #[command(subcommand)]
+        command: JournalCommand,
+    },
     /// Print version information.
     Version,
+}
+
+#[derive(Debug, Subcommand)]
+enum JournalCommand {
+    /// Print what the journal holds, and remind that it must be backed up.
+    Show,
+    /// Copy the journal to a file. Never overwrites one.
+    Export {
+        /// Where to write the copy.
+        out: PathBuf,
+    },
+    /// Tag an original, named by its BLAKE3 hash.
+    Tag {
+        /// The original's BLAKE3 hash, 64 hexadecimal characters.
+        #[arg(value_name = "HASH")]
+        original: String,
+        /// The tag. Compared exactly: `Paris` and `paris` are two tags.
+        #[arg(value_name = "TAG")]
+        text: String,
+    },
+    /// Remove a tag from an original.
+    Untag {
+        /// The original's BLAKE3 hash.
+        #[arg(value_name = "HASH")]
+        original: String,
+        /// The tag.
+        #[arg(value_name = "TAG")]
+        text: String,
+    },
+    /// Mark an original as a favorite.
+    Favorite {
+        /// The original's BLAKE3 hash.
+        #[arg(value_name = "HASH")]
+        original: String,
+    },
+    /// Unmark an original as a favorite.
+    Unfavorite {
+        /// The original's BLAKE3 hash.
+        #[arg(value_name = "HASH")]
+        original: String,
+    },
+    /// Set an original's caption. With no text, remove the caption.
+    Caption {
+        /// The original's BLAKE3 hash.
+        #[arg(value_name = "HASH")]
+        original: String,
+        /// The caption.
+        #[arg(value_name = "TEXT")]
+        text: Option<String>,
+    },
+    /// Create an empty album and print its ID.
+    Album {
+        /// The album's name.
+        #[arg(value_name = "NAME")]
+        name: String,
+    },
+    /// Remove an album, and its members with it.
+    AlbumDelete {
+        /// The album's ID.
+        #[arg(value_name = "ID")]
+        album: u64,
+    },
+    /// Add an original to an album.
+    AlbumAdd {
+        /// The album's ID.
+        #[arg(value_name = "ID")]
+        album: u64,
+        /// The original's BLAKE3 hash.
+        #[arg(value_name = "HASH")]
+        original: String,
+    },
+    /// Take an original out of an album.
+    AlbumRemove {
+        /// The album's ID.
+        #[arg(value_name = "ID")]
+        album: u64,
+        /// The original's BLAKE3 hash.
+        #[arg(value_name = "HASH")]
+        original: String,
+    },
 }
 
 fn main() -> ExitCode {
@@ -131,8 +226,240 @@ fn run(command: &Command) -> Result<ExitCode, albumen_core::CoreError> {
                 ExitCode::FAILURE
             })
         }
+        Command::Journal { journal, command } => run_journal(journal, command),
         Command::Version => Ok(ExitCode::SUCCESS),
     }
+}
+
+fn run_journal(
+    journal: &Path,
+    command: &JournalCommand,
+) -> Result<ExitCode, albumen_core::CoreError> {
+    // Every command reads the journal first, so that a damaged one is
+    // reported before anything is written, and so that the state is known:
+    // an album command needs an album that exists.
+    let contents = if journal.exists() {
+        Some(albumen_core::read_journal(journal)?)
+    } else {
+        None
+    };
+    let state = contents.as_ref().map(|contents| &contents.state);
+    let need_album = |album: u64| -> Result<(), albumen_core::CoreError> {
+        if state.is_some_and(|state| state.albums.contains_key(&album)) {
+            Ok(())
+        } else {
+            Err(problem(format!(
+                "no album has the ID {album}, in {}",
+                journal.display()
+            )))
+        }
+    };
+
+    let record = match command {
+        JournalCommand::Show => return show_journal(journal, contents),
+        JournalCommand::Export { out } => return export_journal(journal, out),
+        JournalCommand::Tag { original, text } => {
+            albumen_format::UserRecord::tag(parse_hash(original)?, non_empty(text, "a tag")?)?
+        }
+        JournalCommand::Untag { original, text } => {
+            albumen_format::UserRecord::untag(parse_hash(original)?, non_empty(text, "a tag")?)?
+        }
+        JournalCommand::Favorite { original } => {
+            albumen_format::UserRecord::favorite(parse_hash(original)?, true)
+        }
+        JournalCommand::Unfavorite { original } => {
+            albumen_format::UserRecord::favorite(parse_hash(original)?, false)
+        }
+        JournalCommand::Caption { original, text } => albumen_format::UserRecord::caption(
+            parse_hash(original)?,
+            text.clone().unwrap_or_default(),
+        )?,
+        JournalCommand::Album { name } => albumen_format::UserRecord::album(
+            state.map_or(1, UserState::next_album_id),
+            non_empty(name, "an album's name")?,
+        )?,
+        JournalCommand::AlbumDelete { album } => {
+            need_album(*album)?;
+            albumen_format::UserRecord::remove_album(*album)?
+        }
+        JournalCommand::AlbumAdd { album, original } => {
+            need_album(*album)?;
+            albumen_format::UserRecord::album_member(*album, parse_hash(original)?, true)?
+        }
+        JournalCommand::AlbumRemove { album, original } => {
+            need_album(*album)?;
+            albumen_format::UserRecord::album_member(*album, parse_hash(original)?, false)?
+        }
+    };
+
+    let mut writer = match &contents {
+        Some(_) => albumen_core::Journal::open(journal)?,
+        None => {
+            // The first change makes the library folder too, so that a
+            // journal in the default place needs no folder made by hand.
+            // Only folders under the one named are made, never elsewhere.
+            if let Some(parent) = journal.parent().filter(|p| !p.as_os_str().is_empty()) {
+                if !parent.exists() {
+                    fs::create_dir_all(parent)?;
+                    println!("albumen: made the library folder {}", parent.display());
+                }
+            }
+            albumen_core::Journal::create(journal)?
+        }
+    };
+    let commit = writer.apply(&record)?;
+    // Warnings first, then the result, as everywhere in this tool.
+    if let Some(tail) = writer.rescued_tail() {
+        eprintln!(
+            "albumen: NOTE: {} ended in an interrupted change. Its frame was removed and saved to {}, so nothing committed was lost.",
+            journal.display(),
+            tail.display()
+        );
+    }
+    if let Some(cause) = writer.reduced_durability() {
+        eprintln!(
+            "albumen: WARNING: reduced durability on this volume, {}. The full flush was refused ({cause}) and a plain fsync was used. Changes in this journal may not survive a power loss.",
+            journal.display()
+        );
+    }
+    println!(
+        "journal {}: change {} committed ({} {}). Back this file up: it cannot be rebuilt.",
+        journal.display(),
+        commit.sequence,
+        record.kind,
+        record.action
+    );
+    // A new album's ID is the one thing the user could not know.
+    if let albumen_format::Subject::Album { album, .. } = record.subject {
+        println!("album {album}");
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Something the user asked for that cannot be done. Nothing was written.
+fn problem(message: String) -> albumen_core::CoreError {
+    albumen_core::CoreError::Io(std::io::Error::other(message))
+}
+
+fn non_empty<'a>(text: &'a str, what: &str) -> Result<&'a str, albumen_core::CoreError> {
+    if text.is_empty() {
+        Err(problem(format!("{what} cannot be empty")))
+    } else {
+        Ok(text)
+    }
+}
+
+/// A BLAKE3 hash as 64 hexadecimal characters.
+fn parse_hash(text: &str) -> Result<[u8; 32], albumen_core::CoreError> {
+    let bad = || {
+        problem(format!(
+            "{text:?} is not a BLAKE3 hash: 64 hexadecimal characters expected"
+        ))
+    };
+    let digit = |c: u8| match c {
+        b'0'..=b'9' => Some(c - b'0'),
+        b'a'..=b'f' => Some(c - b'a' + 10),
+        b'A'..=b'F' => Some(c - b'A' + 10),
+        _ => None,
+    };
+    let bytes = text.as_bytes();
+    if bytes.len() != 64 {
+        return Err(bad());
+    }
+    let mut out = [0u8; 32];
+    for (i, slot) in out.iter_mut().enumerate() {
+        match (digit(bytes[2 * i]), digit(bytes[2 * i + 1])) {
+            (Some(hi), Some(lo)) => *slot = hi << 4 | lo,
+            _ => return Err(bad()),
+        }
+    }
+    Ok(out)
+}
+
+/// A BLAKE3 hash as 64 lowercase hexadecimal characters.
+fn hex(hash: &[u8; 32]) -> String {
+    hash.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn show_journal(
+    journal: &Path,
+    contents: Option<albumen_core::JournalContents>,
+) -> Result<ExitCode, albumen_core::CoreError> {
+    let Some(contents) = contents else {
+        println!(
+            "journal {}: there is none yet. The first change creates it. It cannot be rebuilt: back it up.",
+            journal.display()
+        );
+        return Ok(ExitCode::SUCCESS);
+    };
+    let state = &contents.state;
+    println!(
+        "journal {}: {} changes, {} albums, {} favorites, {} originals tagged, {} captions.",
+        journal.display(),
+        contents.commits,
+        state.albums.len(),
+        state.favorites.len(),
+        state.tags.len(),
+        state.captions.len()
+    );
+    println!(
+        "It holds your own work and cannot be rebuilt. Back this file up; `albumen journal {} export <file>` copies it.",
+        journal.display()
+    );
+    if let Some(damage) = &contents.damage {
+        eprintln!("albumen: the journal is damaged: {damage}");
+    }
+    if !contents.pending.is_empty() {
+        eprintln!(
+            "albumen: {} change(s) were read but not committed, so they are not listed. They belong to a change that was interrupted{}.",
+            contents.pending.len(),
+            if contents.damage.is_some() {
+                " or damaged"
+            } else {
+                ""
+            }
+        );
+    }
+    for (id, name) in &state.albums {
+        println!("album {id}: {name}");
+        for original in state.members.get(id).into_iter().flatten() {
+            println!("  {}", hex(original));
+        }
+    }
+    for original in &state.favorites {
+        println!("favorite {}", hex(original));
+    }
+    for (original, tags) in &state.tags {
+        let names: Vec<&str> = tags.iter().map(String::as_str).collect();
+        println!("tags {}: {}", hex(original), names.join(", "));
+    }
+    for (original, text) in &state.captions {
+        println!("caption {}: {text}", hex(original));
+    }
+    Ok(if contents.damage.is_some() {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    })
+}
+
+/// Copies the journal to `out` without overwriting, and flushes the copy.
+fn export_journal(journal: &Path, out: &Path) -> Result<ExitCode, albumen_core::CoreError> {
+    if !journal.exists() {
+        return Err(problem(format!(
+            "there is no journal at {} to copy",
+            journal.display()
+        )));
+    }
+    let copied = albumen_core::copy_journal(journal, out)?;
+    println!(
+        "journal {}: {} bytes copied to {}",
+        journal.display(),
+        copied,
+        out.display()
+    );
+    println!("The copy holds your own work. Keep it somewhere safe.");
+    Ok(ExitCode::SUCCESS)
 }
 
 fn run_pack(

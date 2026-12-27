@@ -48,7 +48,7 @@ any release.
 | Phase | Scope                                            | State            |
 | ----- | ------------------------------------------------ | ---------------- |
 | 1     | Benchmarks over a permissive photo corpus        | Not started      |
-| 2     | Format specification and CLI (`pack`, `unpack`, `verify`, `recover`, `report`) | Working end to end |
+| 2     | Format specification and CLI (`pack`, `unpack`, `verify`, `recover`, `report`, `journal`) | Working end to end |
 | 3     | Fuzzing and test vectors                        | Not started      |
 | 4     | Desktop app (Tauri + React)                     | Not started      |
 
@@ -61,6 +61,16 @@ What works today, from the command line:
 | `albumen unpack <pack.mva> <dir>` | Writes every original back bit-for-bit under its stored path. Never overwrites a file. |
 | `albumen report <pack.mva>` | Prints a pack's health. Exit status 1 if it is not healthy. |
 | `albumen recover <pack.mva> <dir>` | For a damaged pack. Writes every original it can prove: the committed ones, then what is found after the damage, marked *commit unverified*. `--ignore-critical` goes past frames of a kind this tool does not know. |
+| `albumen journal <journal.mva> show` | Prints the tags, favorites, captions and albums the journal holds. |
+| `albumen journal <journal.mva> export <file>` | Copies the journal. Never overwrites a file. |
+| `albumen journal <journal.mva> tag <hash> <tag>` | Also `untag`, `favorite`, `unfavorite`, `caption <hash> [text]`, `album <name>`, `album-add <id> <hash>`, `album-remove <id> <hash>`, `album-delete <id>`. |
+
+Tags, favorites, captions and albums are your own work and **cannot be
+rebuilt** from the packs. They live in one journal file, `journal.mva`,
+which belongs in the library folder (`Documents\Albumen`). The first change
+creates it, and its folder. Every change is made durable before the command
+returns. **Back the journal up**: `albumen journal <journal.mva> export`
+copies it, and deleting it loses your albums, favorites, tags and captions.
 
 Underneath: the on-disk structures, a writer with the two-barrier commit, a
 streaming reader, and an in-memory replay. The readers are tested against
