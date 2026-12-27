@@ -35,8 +35,8 @@ pub use names::NameError;
 pub use reader::{Frame, Item, PackReader};
 pub use recover::{recover, RecoverOptions, RecoverReport, Recovered};
 pub use thumbs::{
-    rebuild as rebuild_thumbnails, render as render_thumbnail, sidecar_path, Storage, ThumbStore,
-    ThumbnailError, ThumbnailReport, THUMBNAIL_EDGE, THUMBNAIL_QUALITY,
+    rebuild as rebuild_thumbnails, render as render_thumbnail, sidecar_path, Compact, Storage,
+    ThumbStore, ThumbnailError, ThumbnailReport, THUMBNAIL_EDGE, THUMBNAIL_QUALITY,
 };
 pub use verify::{report, unpack, verify, UnpackReport, VerifyEntry, VerifyReport};
 pub use writer::{Commit, PackWriter};
