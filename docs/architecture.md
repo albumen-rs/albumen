@@ -12,8 +12,8 @@ flow of data through them. Status: pre-alpha, most of it is stubs.
           │          │
           ▼          ▼
   albumen-codecs  albumen-format      ◄── .mva container, no codecs
-   Stored, Zstd       │
-   Lepton (stub)      ▼
+   Stored, Zstd,       │
+   Lepton             ▼
                  .mva pack
 ```
 
@@ -22,7 +22,7 @@ flow of data through them. Status: pre-alpha, most of it is stubs.
 | Crate            | Responsibility                                                    | Depends on                          |
 | ---------------- | ----------------------------------------------------------------- | ----------------------------------- |
 | `albumen-format` | On-disk layout: constants, frame, block, entry, commit record, and an in-memory log replay. No codecs. | `blake3`, `thiserror`               |
-| `albumen-codecs` | One module per codec. Transforms bytes, knows nothing about packs. | `albumen-format`, `zstd`, `thiserror` |
+| `albumen-codecs` | One module per codec. Transforms bytes, knows nothing about packs. | `albumen-format`, `zstd`, `lepton_jpeg`, `thiserror` |
 | `albumen-core`   | Reading and writing packs, then ingest, dedupe, verify, unpack, report, recover. | `albumen-format`, `albumen-codecs`, `blake3`, `thiserror` |
 | `albumen-cli`    | `albumen` binary: `pack`, `unpack`, `verify`, `recover`, `report`, `version`. | `albumen-core`, `albumen-format`, `clap` |
 | `albumen-bench`  | Benchmark harness (placeholder).                                  | none yet                            |

@@ -33,7 +33,7 @@ already compressed.
 
 | File type                  | Typical space saved | Notes                                                       |
 | -------------------------- | ------------------- | ----------------------------------------------------------- |
-| JPEG                       | ~15–25%             | Target. Depends on the Lepton codec, which is **not implemented yet**. |
+| JPEG                       | ~18–22%             | Lepton. Measured on three photographs (ADR 0003). A JPEG Lepton refuses is kept, stored another way. |
 | PNG                        | 10–30%              | Later. Not implemented yet.                                 |
 | HEIC / HEIF                | ~0%                 | Already efficiently compressed; effectively stored as-is.   |
 | Duplicate photos           | Varies              | Identical files are stored once and deduplicated.           |
@@ -80,7 +80,7 @@ Recovery never presents a file found after the damage as committed, and writes
 nothing that does not decode to its recorded hash. A pack is never repaired in
 place: recovery only reads it.
 
-Not implemented yet: format-aware codecs (Lepton for JPEG), thumbnails, the
+Not implemented yet: format-aware codecs beyond JPEG, thumbnails, the
 SQLite index, and the desktop app.
 
 **Durability caveat:** on some volumes, typically exFAT and FAT USB drives
@@ -91,7 +91,7 @@ only on a best-effort basis, because Windows cannot flush a directory.
 
 ## Build
 
-You need a stable Rust toolchain (<https://rustup.rs>). The pinned toolchain
+You need a stable Rust toolchain, 1.99.1 or later (<https://rustup.rs>). The pinned toolchain
 is installed automatically by `rustup`.
 
 ```sh

@@ -14,7 +14,7 @@ exclude = ["fuzz"]
 [workspace.package]
 version = "0.0.1"
 edition = "2021"
-rust-version = "1.85"
+rust-version = "1.99.1"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/albumen-rs/albumen"
 authors = ["Albumen contributors"]
@@ -26,6 +26,7 @@ albumen-core = { path = "crates/albumen-core" }
 
 blake3 = "1.8"
 clap = { version = "4.6", features = ["derive"] }
+lepton_jpeg = "0.5.9"
 rustix = { version = "1.1", features = ["fs"] }
 thiserror = "2.0"
 zstd = "0.14"

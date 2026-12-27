@@ -25,9 +25,18 @@ pub use stored::Stored;
 /// Errors reported by codecs.
 #[derive(Debug, thiserror::Error)]
 pub enum CodecError {
-    /// The codec is registered but not implemented in this build.
-    #[error("codec `{0}` is not supported yet")]
-    Unsupported(CodecId),
+    /// The codec only takes one kind of file, and this is another.
+    #[error("codec `{0}` takes JPEG files only")]
+    NotAJpeg(CodecId),
+    /// The codec knows the kind of file but cannot encode this one, for the
+    /// reason given: a limit of the codec, or a malformed file.
+    #[error("{codec} cannot encode this file: {reason}")]
+    Refused {
+        /// Codec that refused.
+        codec: CodecId,
+        /// Why, in the codec's words.
+        reason: String,
+    },
     /// The payload is not a valid stream for this codec.
     #[error("invalid {codec} stream: {source}")]
     InvalidStream {
@@ -74,8 +83,9 @@ pub trait Codec {
 
 /// Looks up the codec registered under `id`.
 ///
-/// Returns `None` for IDs outside the registry. The returned codec may still
-/// answer [`CodecError::Unsupported`] from `encode` and `decode`.
+/// Returns `None` for IDs outside the registry. A registered codec may still
+/// refuse a given file: [`CodecError::NotAJpeg`] or
+/// [`CodecError::Refused`].
 #[must_use]
 pub fn codec_for(id: CodecId) -> Box<dyn Codec + Send + Sync> {
     match id {

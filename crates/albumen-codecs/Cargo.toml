@@ -11,6 +11,7 @@ publish = false
 
 [dependencies]
 albumen-format.workspace = true
+lepton_jpeg.workspace = true
 thiserror.workspace = true
 zstd.workspace = true
 
