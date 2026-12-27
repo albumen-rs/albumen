@@ -194,7 +194,7 @@ enum JournalCommand {
 #[derive(Debug, Subcommand)]
 enum ThumbnailsCommand {
     /// Make the thumbnails the pack is missing. Entries that are not
-    /// images, or not JPEG, PNG, GIF or WebP, are listed and skipped.
+    /// images, or not an image this tool decodes, are listed and skipped.
     Build {
         /// Make every thumbnail again, the ones already there too.
         #[arg(long)]
@@ -341,7 +341,9 @@ fn run_thumbnails(
                 );
             }
             for name in &report.not_images {
-                eprintln!("albumen: no thumbnail, not a JPEG, PNG, GIF or WebP image: {name}");
+                eprintln!(
+                    "albumen: no thumbnail, not a JPEG, PNG, GIF, WebP, BMP or TIFF image: {name}"
+                );
             }
             for (name, reason) in &report.failed {
                 eprintln!("albumen: FAILED, no thumbnail made for {name}: {reason}");
