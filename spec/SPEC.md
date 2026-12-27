@@ -37,7 +37,7 @@ Format version: `0`.
 - [5. Frame and block header](#5-frame-and-block-header)
 - [6. Entry table](#6-entry-table)
 - [7. Codec ID registry](#7-codec-id-registry)
-- [8. Thumbnail region](#8-thumbnail-region)
+- [8. Thumbnail sidecar](#8-thumbnail-sidecar)
 - [9. Checksums](#9-checksums)
 - [10. Recovery procedure](#10-recovery-procedure)
 - [11. Versioning and compatibility policy](#11-versioning-and-compatibility-policy)
@@ -84,8 +84,8 @@ Non-goals:
 - **Original bytes**: the file exactly as it was before ingest.
 - **Index**: the SQLite database. A cache of the packs, rebuildable, except
   for user data (section 6).
-- **Thumbnail**: a derived WebP image, 256 px long edge. Not defined by this
-  version.
+- **Thumbnail**: a derived WebP image, 256 px long edge, kept in the pack's
+  sidecar file (section 8).
 
 ## 3. Byte order and integer encoding
 
@@ -114,6 +114,7 @@ Non-goals:
 | `MAX_BLOCK_PAYLOAD_LEN`        | 2³² − 1     | A block frame's payload          |
 | `MAX_PENDING_ENTRIES_BYTES`    | 1 MiB       | Pending entry payloads, per commit |
 | `MAX_COMMITTED_ENTRIES`        | 65,536      | Committed entries, per pack      |
+| `MAX_THUMBNAIL_LEN`            | 256 KiB     | One thumbnail image (section 8)  |
 
 ## 4. File layout
 
@@ -592,17 +593,60 @@ A reader without this codec cannot decode such a block. It **must** report
 that entry as unreadable and **must** still read every other entry: one codec
 does not invalidate a pack.
 
-## 8. Thumbnail region
+## 8. Thumbnail sidecar
 
-**Not defined in this version.** There is no thumbnail region. ADR 0002
-leaves thumbnails for a later ADR: either their own frame type or a sidecar
-file.
+Thumbnails are not in the pack. Each pack has **one sidecar file**, named
+`<pack>.thumbs` beside it (`photos.mva` and `photos.mva.thumbs`). It is a
+**cache**: it can be deleted at any time, and everything in it can be rebuilt
+by decoding the originals. A pack without its sidecar is complete. Why it is
+a separate file is in [ADR 0004](../docs/adr/0004-thumbnails-sidecar.md).
 
-What is fixed regardless of where they live:
+A thumbnail is a WebP image, 256 px on its long edge, shown upright (the
+original's orientation is applied). An original smaller than that is stored
+at its own size. Its quality settings and whether it is lossy are
+unspecified: a thumbnail is never compared with anything.
 
-- WebP, 256 px long edge.
-- Derived data. They can be deleted and rebuilt from the originals.
-- Never used to verify or reconstruct an original.
+The sidecar is untrusted input like a pack. Every length **must** be checked
+against its cap before any memory is allocated for it.
+
+### Header (exactly 8 bytes, offset 0)
+
+| Size | Field                                      |
+| ---- | ------------------------------------------ |
+| 4    | Magic: `4D 56 54 1A` (`MVT`)           |
+| 2    | Version. **Must** be `1`.                   |
+| 2    | Zero. Unspecified on read.                  |
+
+A file that does not start with the magic and version is not a thumbnail
+sidecar. A reader treats it as empty; a writer replaces it.
+
+### Record (appended)
+
+| Size   | Field                                                |
+| ------ | ---------------------------------------------------- |
+| 4      | `n`: length of the image. At most `MAX_THUMBNAIL_LEN` |
+| 32     | Key: the original's BLAKE3 hash                       |
+| n      | The WebP image                                        |
+| 32     | Checksum: BLAKE3 of the 32 key bytes then the image   |
+
+`MAX_THUMBNAIL_LEN` is 256 KiB.
+
+### Reading
+
+A reader walks the records from offset 8 and **stops at the first record
+that is short or whose checksum does not match**. Everything before it is
+valid; everything from it on is ignored. A reader **must not** panic on any
+input. Several records may share a key: the last valid one is used.
+
+### Writing
+
+- Before appending, the writer **must** cut the file back to the end of its
+  last valid record, as found by the rule above. Nothing is saved first:
+  nothing in the file is irreplaceable.
+- The writer **should** append a key only once, by keeping in memory the keys
+  the file holds. It is an optimisation, not a rule readers may rely on.
+- A writer **may** flush. Nothing requires it.
+- The writer **must not** touch the pack.
 
 ## 9. Checksums
 
