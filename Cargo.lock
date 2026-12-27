@@ -18,7 +18,9 @@ version = "0.0.1"
 dependencies = [
  "albumen-core",
  "albumen-format",
+ "blake3",
  "clap",
+ "image",
 ]
 
 [[package]]

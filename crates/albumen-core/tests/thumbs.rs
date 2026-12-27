@@ -332,7 +332,8 @@ fn a_file_that_is_not_a_sidecar_is_left_alone_until_an_append_replaces_it() {
         // Opening it, even to write, does not replace it yet.
         assert_eq!(fs::read(&path).expect("file"), contents, "{name}");
         store.append(&KEY_A, &[3]).expect("append");
-        assert!(store.replaced(), "{name}");
+        // An empty file was nothing to replace.
+        assert_eq!(store.replaced(), !contents.is_empty(), "{name}");
         assert_eq!(store.cut(), None, "{name}");
         let after = fs::read(&path).expect("file");
         assert_eq!(&after[..THUMBS_HEADER_LEN], THUMBS_HEADER);
@@ -412,7 +413,7 @@ fn png(w: u32, h: u32) -> Vec<u8> {
 /// a WebP that some other tool can read.
 fn size(bytes: &[u8]) -> (u32, u32) {
     let decoded = image::load_from_memory(bytes).expect("the thumbnail decodes");
-    assert_eq!(decoded.width() > 0, true);
+    assert!(decoded.width() > 0);
     (decoded.width(), decoded.height())
 }
 
@@ -602,7 +603,8 @@ fn write(dir: &TempDir, name: &str, bytes: &[u8]) -> PathBuf {
 }
 
 /// A pack holding a JPEG, a PNG, EXIF-6, and a text file, all committed.
-fn pack(dir: &TempDir) -> (PathBuf, Vec<(Vec<u8>, [u8; 32])>) {
+/// Returns the pack and the four originals' hashes, in that order.
+fn pack(dir: &TempDir) -> (PathBuf, Vec<[u8; 32]>) {
     let originals = [
         jpeg(1500, 900),
         png(800, 800),
@@ -615,7 +617,7 @@ fn pack(dir: &TempDir) -> (PathBuf, Vec<(Vec<u8>, [u8; 32])>) {
         let name = format!("file{at}");
         let path = write(dir, &name, original);
         items.push(item(&path, &name));
-        hashes.push((original.clone(), *blake3::hash(original).as_bytes()));
+        hashes.push(*blake3::hash(original).as_bytes());
     }
     let path = dir.join("photos.mva");
     let report = ingest(&path, &items, IngestOptions::default()).expect("ingest");
@@ -644,15 +646,15 @@ fn a_rebuild_makes_what_is_missing_then_finds_it_already_there() {
     );
     assert_eq!(store.len(), 3);
     assert_eq!(store.records(), 3);
-    for (_, hash) in &originals[..3] {
+    for hash in &originals[..3] {
         let thumb = only(&mut store, hash).expect("has a thumbnail");
         assert!(thumb.len() < 100 * 1024);
         let _ = size(&thumb);
     }
-    assert!(!store.contains(&originals[3].1), "a text file gets none");
+    assert!(!store.contains(&originals[3]), "a text file gets none");
 
     // The thumbnail of the EXIF original is upright.
-    let thumb = only(&mut store, &originals[2].1).expect("has one");
+    let thumb = only(&mut store, &originals[2]).expect("has one");
     assert_eq!(size(&thumb), (64, 256));
 
     // Again: nothing to do, and nothing added.
@@ -669,7 +671,7 @@ fn a_rebuild_makes_what_is_missing_then_finds_it_already_there() {
     assert_eq!(store.records(), 6);
     assert_eq!(store.len(), 3);
     let mut reopened = ThumbStore::open(&sidecar).expect("reopen");
-    for (_, hash) in &originals[..3] {
+    for hash in &originals[..3] {
         assert!(reopened.get(hash).expect("readable").is_some());
     }
 
@@ -720,7 +722,7 @@ fn a_sidecar_of_another_pack_is_simply_added_to() {
     assert_eq!(report.made, 3);
     assert_eq!(store.len(), 4);
     assert_eq!(store.records(), 4);
-    assert!(store.contains(&originals[0].1));
+    assert!(store.contains(&originals[0]));
     drop(store);
     assert_eq!(ThumbStore::open(&sidecar).expect("open").len(), 4);
 }

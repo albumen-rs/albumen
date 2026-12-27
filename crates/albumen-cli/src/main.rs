@@ -3,8 +3,9 @@
 //! `pack` adds originals to a pack, `unpack` gives them back, `verify`
 //! checks that every entry still decodes to its recorded hash, `recover`
 //! extracts what it can from a damaged pack, `report` describes a pack's
-//! health, and `journal` keeps the user's own work (tags, favorites,
-//! captions, albums) in the one file that cannot be rebuilt.
+//! health, `journal` keeps the user's own work (tags, favorites,
+//! captions, albums) in the one file that cannot be rebuilt, and
+//! `thumbnails` makes and inspects the 256 px previews beside a pack.
 //!
 //! Exit status: `0` when everything asked for succeeded, `1` when anything
 //! was skipped, failed, or did not verify, `2` for a command-line error.
@@ -13,6 +14,7 @@
 #![forbid(unsafe_code)]
 
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -92,6 +94,18 @@ enum Command {
         journal: PathBuf,
         #[command(subcommand)]
         command: JournalCommand,
+    },
+    /// Make and inspect a pack's thumbnails.
+    ///
+    /// They live in `<pack>.thumbs` beside the pack, as 256 px WebP images,
+    /// and are only a cache: the file can be deleted and built again from
+    /// the originals. The pack itself is never written to.
+    Thumbnails {
+        /// The pack whose thumbnails are meant.
+        #[arg(value_name = "PACK")]
+        pack: PathBuf,
+        #[command(subcommand)]
+        command: ThumbnailsCommand,
     },
     /// Print version information.
     Version,
@@ -177,6 +191,28 @@ enum JournalCommand {
     },
 }
 
+#[derive(Debug, Subcommand)]
+enum ThumbnailsCommand {
+    /// Make the thumbnails the pack is missing. Entries that are not
+    /// images, or not JPEG, PNG, GIF or WebP, are listed and skipped.
+    Build {
+        /// Make every thumbnail again, the ones already there too.
+        #[arg(long)]
+        again: bool,
+    },
+    /// Say what the sidecar holds. Nothing is created or changed.
+    Status,
+    /// Write one thumbnail to a file. Never overwrites a file.
+    Extract {
+        /// The original's BLAKE3 hash.
+        #[arg(value_name = "HASH")]
+        original: String,
+        /// Where to write the WebP image.
+        #[arg(value_name = "FILE")]
+        out: PathBuf,
+    },
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     match cli.command {
@@ -227,8 +263,146 @@ fn run(command: &Command) -> Result<ExitCode, albumen_core::CoreError> {
             })
         }
         Command::Journal { journal, command } => run_journal(journal, command),
+        Command::Thumbnails { pack, command } => run_thumbnails(pack, command),
         Command::Version => Ok(ExitCode::SUCCESS),
     }
+}
+
+fn run_thumbnails(
+    pack: &Path,
+    command: &ThumbnailsCommand,
+) -> Result<ExitCode, albumen_core::CoreError> {
+    let sidecar = albumen_core::sidecar_path(pack);
+    match command {
+        ThumbnailsCommand::Status => {
+            let store = albumen_core::ThumbStore::open_existing(&sidecar)?;
+            println!("pack:    {}", pack.display());
+            match store {
+                None => println!(
+                    "thumbs:  none yet beside it ({}). The pack is complete without them; `albumen thumbnails {} build` makes them.",
+                    sidecar.display(),
+                    pack.display()
+                ),
+                Some(store) => {
+                    let contents = albumen_core::PackReader::open(pack)?.read_to_end()?;
+                    let covered = contents
+                        .entries
+                        .iter()
+                        .filter(|entry| store.contains(&entry.original_blake3))
+                        .count();
+                    println!(
+                        "thumbs:  {} in {} ({} bytes): {} of the pack's {} committed originals have one",
+                        store.len(),
+                        sidecar.display(),
+                        store.file_len(),
+                        covered,
+                        contents.entries.len()
+                    );
+                    if store.records() != store.len() {
+                        println!(
+                            "         {} records, some superseded by a later one for the same original",
+                            store.records()
+                        );
+                    }
+                    if store.file_len() > store.valid_len() {
+                        eprintln!(
+                            "albumen: {} ends in {} bytes of an unfinished record. They are ignored, and cut off at the next `build`.",
+                            sidecar.display(),
+                            store.file_len() - store.valid_len()
+                        );
+                    }
+                }
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        ThumbnailsCommand::Build { again } => {
+            // Before anything is created beside it: a pack that is not
+            // there gets no sidecar.
+            if !pack.exists() {
+                return Err(problem(format!("there is no pack at {}", pack.display())));
+            }
+            let mut store = albumen_core::ThumbStore::open(&sidecar)?;
+            let report = albumen_core::rebuild_thumbnails(pack, &mut store, *again)?;
+            // Nothing may have been appended, and a torn tail must not
+            // outlive the run that looked at it.
+            store.make_whole()?;
+            store.flush()?;
+            // Warnings first, then the result, as everywhere in this tool.
+            if store.replaced() {
+                eprintln!(
+                    "albumen: {} was not a thumbnail file. It was replaced by an empty one.",
+                    sidecar.display()
+                );
+            }
+            if let Some(cut) = store.cut() {
+                eprintln!(
+                    "albumen: NOTE: {} ended in {cut} bytes of an unfinished record. They were cut off. Nothing in this file is irreplaceable.",
+                    sidecar.display()
+                );
+            }
+            for name in &report.not_images {
+                eprintln!("albumen: no thumbnail, not a JPEG, PNG, GIF or WebP image: {name}");
+            }
+            for (name, reason) in &report.failed {
+                eprintln!("albumen: FAILED, no thumbnail made for {name}: {reason}");
+            }
+            println!(
+                "thumbnails {}: {} made, {} already there, {} not images, {} failed ({} in {})",
+                pack.display(),
+                report.made,
+                report.present,
+                report.not_images.len(),
+                report.failed.len(),
+                store.len(),
+                sidecar.display()
+            );
+            Ok(if report.failed.is_empty() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            })
+        }
+        ThumbnailsCommand::Extract { original, out } => {
+            let hash = parse_hash(original)?;
+            let Some(mut store) = albumen_core::ThumbStore::open_existing(&sidecar)? else {
+                return Err(problem(format!(
+                    "there is no thumbnail file at {}. Run `albumen thumbnails {} build` first.",
+                    sidecar.display(),
+                    pack.display()
+                )));
+            };
+            let Some(image) = store.get(&hash)? else {
+                return Err(problem(format!(
+                    "no thumbnail for {} in {}. Run `albumen thumbnails {} build`.",
+                    hex(&hash),
+                    sidecar.display(),
+                    pack.display()
+                )));
+            };
+            write_new_file(out, &image)?;
+            println!(
+                "thumbnail {}: {} bytes written to {}",
+                hex(&hash),
+                image.len(),
+                out.display()
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+    }
+}
+
+/// Writes bytes to a file that must not already exist, and flushes it.
+fn write_new_file(path: &Path, bytes: &[u8]) -> Result<(), albumen_core::CoreError> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent)?;
+    }
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    Ok(())
 }
 
 fn run_journal(

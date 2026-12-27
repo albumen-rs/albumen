@@ -56,7 +56,7 @@ pub enum ThumbnailError {
 #[must_use]
 pub fn sidecar_path(pack: &Path) -> PathBuf {
     let mut name = pack.as_os_str().to_owned();
-    name.push(format!(".thumbs"));
+    name.push(".thumbs");
     PathBuf::from(name)
 }
 
@@ -276,7 +276,6 @@ impl<R: Storage> ThumbStore<R> {
     }
 
     /// Every key the file holds a thumbnail for, in no particular order.
-    #[must_use]
     pub fn keys(&self) -> impl Iterator<Item = [u8; 32]> + '_ {
         self.index.keys().copied()
     }
@@ -319,7 +318,7 @@ impl<R: Storage> ThumbStore<R> {
             return Err(CoreError::WriterPoisoned);
         }
         let record = encode_thumbnail_record(key, image)?;
-        self.make_whole()?;
+        self.make_whole_inner()?;
         self.file.seek(SeekFrom::Start(self.valid_len))?;
         if let Err(err) = self.file.write_all(&record) {
             self.poisoned = true;
@@ -338,20 +337,42 @@ impl<R: Storage> ThumbStore<R> {
         Ok(())
     }
 
-    /// Replaces a file that is not a sidecar, and cuts a torn tail.
-    fn make_whole(&mut self) -> Result<(), CoreError> {
+    /// Makes the file whole, as the first [`Self::append`] would: a file
+    /// that is not a sidecar is replaced by an empty one, and a torn tail
+    /// is cut. Nothing is saved: nothing in the file is irreplaceable.
+    ///
+    /// An append does this by itself. Call it when a run that could have
+    /// appended ends without doing so, so that the file is left without a
+    /// torn tail.
+    ///
+    /// # Errors
+    ///
+    /// If the file cannot be written.
+    pub fn make_whole(&mut self) -> Result<(), CoreError> {
+        if !self.writable {
+            return Err(CoreError::SidecarReadOnly);
+        }
+        if self.poisoned {
+            return Err(CoreError::WriterPoisoned);
+        }
+        self.make_whole_inner()
+    }
+
+    fn make_whole_inner(&mut self) -> Result<(), CoreError> {
         let mut header = [0u8; THUMBS_HEADER_LEN];
         let whole = self.file_len >= THUMBS_HEADER_LEN as u64
             && read_at(&mut self.file, 0, &mut header)? == header.len()
             && is_thumbs_header(&header)
             && u16::from_le_bytes([header[4], header[5]]) == THUMBS_VERSION;
         if !whole {
+            // Only content that was there counts as replaced: a new,
+            // empty file is not a replacement.
+            self.replaced = self.file_len > 0;
             self.file.truncate(0)?;
             self.file.seek(SeekFrom::Start(0))?;
             self.file.write_all(&THUMBS_HEADER)?;
             self.file_len = THUMBS_HEADER_LEN as u64;
             self.valid_len = self.file_len;
-            self.replaced = true;
             return Ok(());
         }
         if self.valid_len < self.file_len {
