@@ -42,6 +42,7 @@ Format version: `0`.
 - [10. Recovery procedure](#10-recovery-procedure)
 - [11. Versioning and compatibility policy](#11-versioning-and-compatibility-policy)
 - [12. Conformance tests](#12-conformance-tests)
+- [13. User data journal](#13-user-data-journal)
 
 ## 1. Goals and non-goals
 
@@ -109,6 +110,8 @@ Non-goals:
 | `MAX_NAME_LEN`                 | 4096 bytes  | An entry's name, any encoding    |
 | `MAX_CODEC_PARAMS_LEN`         | 255 bytes   | Codec parameters in a block      |
 | `MAX_OPTIONAL_FIELD_LEN`       | 1024 bytes  | One optional field in an entry   |
+| `MAX_USER_TEXT_LEN`           | 4096 bytes  | Text in one user-data record (section 13) |
+| `MAX_USER_RECORD_LEN`         | 8 KiB       | One user-data record (section 13) |
 | `MAX_ENTRY_PAYLOAD_LEN`        | 8 KiB       | An entry frame's payload         |
 | `COMMIT_RECORD_PAYLOAD_LEN`    | exactly 64  | A commit record frame's payload  |
 | `MAX_BLOCK_PAYLOAD_LEN`        | 2³² − 1     | A block frame's payload          |
@@ -171,7 +174,8 @@ Flag bits:
 | Bits    | Meaning                                                            |
 | ------- | ------------------------------------------------------------------ |
 | 0       | Has an optional index. Reserved. **Must not** be written today.    |
-| 1–7     | Reader-safe features. A reader may open the pack. A writer **must** refuse it. |
+| 1       | **Journal.** The file holds user data only. Section 13. |
+| 2–7     | Reader-safe features. A reader may open the pack. A writer **must** refuse it. |
 | 8–15    | Reader-affecting features. A reader **must** refuse the pack.      |
 
 The rule behind the table: a feature that changes how the pack **must be
@@ -351,7 +355,8 @@ The high bit of the type byte (`0x80`) means **must understand**.
 | `0x82`        | Entry       | Describes one original. Section 6.                        |
 | `0x83`        | Commit record | Ends a commit                                           |
 | `0x01`–`0x3F` | —           | Registered ancillary types, reserved                      |
-| `0x84`–`0xBF` | —           | Registered critical types, reserved                       |
+| `0x84`        | User data   | One change to the user's work. Section 13. Critical. |
+| `0x85`–`0xBF` | —           | Registered critical types, reserved                       |
 | `0x40`–`0x7F` | —           | Experimental ancillary. Private use; never written by official tools |
 | `0xC0`–`0xFF` | —           | Experimental critical. Private use; never written by official tools |
 
@@ -362,6 +367,7 @@ Payload limits by type:
 | `0x81`        | At most `MAX_BLOCK_PAYLOAD_LEN` |
 | `0x82`        | At most `MAX_ENTRY_PAYLOAD_LEN` |
 | `0x83`        | Exactly `COMMIT_RECORD_PAYLOAD_LEN` |
+| `0x84`        | At most `MAX_USER_RECORD_LEN` |
 | Any other     | At most `MAX_BLOCK_PAYLOAD_LEN` |
 
 A reader's obligations:
@@ -484,7 +490,8 @@ The index is rebuildable from packs, **except for user data**:
 
 Until user data is journaled, the index file holds irreplaceable data and
 **must be backed up**. This must be stated in the app and its documentation,
-not only here. User data, when journaled, gets its own registered type.
+not only here. User data is journaled in its own file, with its own
+registered record type: section 13.
 
 ### Commit record payload (`0x83`, exactly 64 bytes)
 
@@ -805,3 +812,84 @@ Rules:
 - Vectors are never regenerated to match a changed implementation. If the
   format changes, add a new vector and record here which versions can read
   which vectors.
+
+## 13. User data journal
+
+Albums, favorites, tags and captions are the user's work and **cannot be
+rebuilt** from the packs. They are kept in **one journal per library**,
+`journal.mva`, in the library folder. A pack never holds them. Why it is a
+file of its own, and where that file is, is in
+[ADR 0005](../docs/adr/0005-user-data-journal.md).
+
+### Where the file lives
+
+The **library folder** is `Albumen` inside the user's Documents folder, as
+the operating system defines it (`Documents\Albumen` on Windows). It holds
+the journal and the SQLite index. The user may move it. The journal **must
+not** live in the application's install folder, on read-only media, or on a
+disk that is not always attached: every change writes to it. The application
+**must** show where the journal is and that it **must be backed up**, and
+**must** make copying it easy.
+
+### The file
+
+The journal is a `.mva` file in every respect (sections 4 and 5): the same
+header, frames, checksums, commit records, flush rules and torn-tail rule.
+Three things set it apart:
+
+- **Header flag bit 1 is set.** A writer of originals **must** refuse a file
+  with this bit. The journal writer **must** require it.
+- **It holds only user-data records**, type `0x84`, and commit records.
+- **Every change is one commit**: one `0x84` frame, then a commit record
+  with an entry count of 0. The two flushes of a commit **must** be made, and
+  the warning about reduced durability on a volume (section 4) applies to the
+  journal as it does to a pack. The journal is never sealed.
+
+The journal is untrusted input like a pack. A reader **must not** panic on
+any input, and **must** check every length against its cap before allocating
+memory for it.
+
+### Record payload (`0x84`)
+
+| Size   | Field                                             |
+| ------ | ------------------------------------------------- |
+| 1      | Kind. `1` tag, `2` favorite, `3` caption, `4` album, `5` album member |
+| 1      | Action. `1` set, `2` remove                        |
+| rest   | Subject, by kind. Below.                           |
+
+The subject:
+
+| Kind          | Action  | Subject                                                        |
+| ------------- | ------- | -------------------------------------------------------------- |
+| Tag           | either   | 32: the original's BLAKE3 hash. `u16` `n`, then `n` bytes: the tag |
+| Favorite      | either   | 32: the original's BLAKE3 hash                                  |
+| Caption       | set      | 32: the original's BLAKE3 hash. `u16` `n`, then `n` bytes: the caption. An empty caption removes it |
+| Album         | either   | `u64`: the album's ID. For set, `u16` `n`, then `n` bytes: its name |
+| Album member  | either   | `u64`: the album's ID. 32: the original's BLAKE3 hash           |
+
+Rules:
+
+- Text is UTF-8, at most `MAX_USER_TEXT_LEN` bytes, and **must not** contain
+  a NUL byte. Tag and album names are compared exactly: `Paris` and `paris`
+  are two tags. Text **must not** be normalised by a writer.
+- An album's ID is chosen by the writer when the album is created. It **must
+  not** be 0 and **must not** be an ID already in use.
+- Removing an album removes its members too.
+- Any other kind or action is invalid, and the reader **must** refuse the
+  journal there.
+
+### Reading
+
+The state of the user's work is the result of applying every committed record
+in order. A later record replaces an earlier one for the same subject. The
+index is built from this and **is a cache**: delete it and it is rebuilt from
+the packs and the journal.
+
+A record naming an original that is in no pack is not an error. It may be one
+that was never ingested or whose pack is not attached.
+
+### Compaction
+
+A writer **may** replace the journal with one holding only the current state:
+write the new file, flush it, flush its directory, and only then replace the
+old journal. Until that is done the old journal **must** be left whole.
