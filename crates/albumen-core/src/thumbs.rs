@@ -39,8 +39,8 @@ pub const THUMBNAIL_QUALITY: u8 = 80;
 pub enum ThumbnailError {
     /// The bytes are not in a format this tool can decode, or are not an
     /// image at all. Expected for anything a pack holds that is not a
-    /// JPEG, PNG, GIF or WebP image.
-    #[error("not an image this tool can decode (JPEG, PNG, GIF and WebP only)")]
+    /// JPEG, PNG, GIF, WebP, BMP or TIFF image.
+    #[error("not an image this tool can decode (JPEG, PNG, GIF, WebP, BMP and TIFF only)")]
     NotDecodable,
     /// The image is one this tool knows, and it could not be decoded:
     /// damaged, or past the decoder's limits.

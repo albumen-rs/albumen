@@ -484,6 +484,46 @@ fn png_gif_and_webp_originals_are_decoded_too() {
 }
 
 #[test]
+fn bmp_and_tiff_originals_are_decoded_too() {
+    let mut bmp = Vec::new();
+    image::codecs::bmp::BmpEncoder::new(&mut bmp)
+        .encode(
+            &vec![9u8; 900 * 300 * 3],
+            900,
+            300,
+            image::ExtendedColorType::Rgb8,
+        )
+        .expect("encode bmp");
+    assert_eq!(size(&render_thumbnail(&bmp).expect("rendered")), (256, 85));
+
+    // 8-bit and 16-bit TIFF: scanners and some cameras write the latter.
+    let mut tiff = Cursor::new(Vec::new());
+    image::codecs::tiff::TiffEncoder::new(&mut tiff)
+        .write_image(
+            &vec![9u8; 900 * 300 * 3],
+            900,
+            300,
+            image::ExtendedColorType::Rgb8,
+        )
+        .expect("encode tiff");
+    let tiff = tiff.into_inner();
+    assert_eq!(size(&render_thumbnail(&tiff).expect("rendered")), (256, 85));
+    let deep: Vec<u8> = vec![0u16; 400 * 100 * 3]
+        .iter()
+        .flat_map(|value| value.to_ne_bytes())
+        .collect();
+    let mut tiff16 = Cursor::new(Vec::new());
+    image::codecs::tiff::TiffEncoder::new(&mut tiff16)
+        .write_image(&deep, 400, 100, image::ExtendedColorType::Rgb16)
+        .expect("encode 16-bit tiff");
+    let tiff16 = tiff16.into_inner();
+    assert_eq!(
+        size(&render_thumbnail(&tiff16).expect("rendered")),
+        (256, 64)
+    );
+}
+
+#[test]
 fn an_image_with_transparency_keeps_its_alpha_channel() {
     let mut png = Vec::new();
     image::codecs::png::PngEncoder::new(&mut png)
