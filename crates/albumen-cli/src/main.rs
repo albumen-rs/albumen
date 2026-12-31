@@ -157,6 +157,20 @@ enum IndexCommand {
         #[arg(value_name = "HASH")]
         original: String,
     },
+    /// Fill the index's photo metadata from the originals in the packs
+    /// given: dimensions, orientation, date taken, camera make and model,
+    /// read from each original's own header after its hash has been
+    /// proved. A hash that already has a row is skipped; `--again` reads
+    /// it again. A Lepton-compressed original is fully decoded for this,
+    /// which takes a fraction of a second per photo.
+    Photos {
+        /// The packs or folders of packs to read.
+        #[arg(value_name = "PACK_OR_FOLDER", required = true)]
+        sources: Vec<PathBuf>,
+        /// Extract again, for originals that already have a row.
+        #[arg(long)]
+        again: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -645,6 +659,30 @@ fn run_index(index: &Path, command: &IndexCommand) -> Result<ExitCode, albumen_c
                 entry.pack.display(),
                 entry.frame_offset
             );
+            // The metadata the photos command filled in, when it did.
+            if let Some(photo) = store.photo(&hash)? {
+                let dimensions = photo
+                    .width
+                    .zip(photo.height)
+                    .map(|(width, height)| format!("{width}x{height}"))
+                    .unwrap_or_else(|| "unknown dimensions".into());
+                let orientation = photo
+                    .orientation
+                    .map(|o| format!(", orientation {o}"))
+                    .unwrap_or_default();
+                let taken = photo
+                    .taken_at
+                    .as_deref()
+                    .map(|t| format!(", taken {t}"))
+                    .unwrap_or_else(|| ", no date taken".into());
+                let camera = match (&photo.camera_make, &photo.camera_model) {
+                    (Some(make), Some(model)) => format!(" {make} {model};"),
+                    (Some(make), None) => format!(" {make};"),
+                    (None, Some(model)) => format!(" model {model};"),
+                    (None, None) => String::new(),
+                };
+                println!("{dimensions}{orientation}{taken};{camera} no GPS is recorded");
+            }
             if entry.copies > 1 {
                 eprintln!(
                     "albumen: {} of the packs indexed hold this hash; this is the one with the lowest path",
@@ -652,6 +690,60 @@ fn run_index(index: &Path, command: &IndexCommand) -> Result<ExitCode, albumen_c
                 );
             }
             Ok(ExitCode::SUCCESS)
+        }
+        IndexCommand::Photos { sources, again } => {
+            let report = albumen_core::index_photos(index, sources, *again)?;
+            // Warnings first, then the result, as everywhere in this tool.
+            for (path, reason) in &report.skipped {
+                eprintln!(
+                    "albumen: SKIPPED, no metadata read: {}: {reason}",
+                    path.display()
+                );
+            }
+            for pack in &report.packs {
+                if let Some(damage) = &pack.damage {
+                    eprintln!(
+                        "albumen: {} is damaged at {damage}. What was committed before that has been handled; run `albumen report` on it.",
+                        pack.path.display()
+                    );
+                }
+                for (name, reason) in &pack.failed {
+                    eprintln!("albumen: FAILED, no metadata for {name}: {reason}");
+                }
+            }
+            for pack in &report.packs {
+                println!(
+                    "{}: {} extracted, {} already there, {} entries",
+                    pack.path.display(),
+                    pack.extracted,
+                    pack.present,
+                    pack.entries
+                );
+            }
+            for pack in &report.packs {
+                for name in &pack.not_images {
+                    eprintln!("albumen: no metadata, not an image this tool reads: {name}");
+                }
+            }
+            println!(
+                "index {}: metadata for {} originals ({} already there) from {} pack{}",
+                index.display(),
+                report.extracted(),
+                report.present(),
+                report.packs.len(),
+                if report.packs.len() == 1 { "" } else { "s" }
+            );
+            let problems = report
+                .packs
+                .iter()
+                .filter(|pack| pack.damage.is_some() || !pack.failed.is_empty())
+                .count()
+                + report.skipped.len();
+            Ok(if problems == 0 {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            })
         }
     }
 }

@@ -20,6 +20,7 @@
 pub mod index;
 pub mod ingest;
 pub mod journal;
+pub mod metadata;
 pub mod names;
 pub mod reader;
 pub mod recover;
@@ -38,6 +39,10 @@ pub use ingest::{
 pub use journal::{
     compact_journal, copy_journal, export_text, read_journal, read_journal_from, Journal,
     JournalCompacted, JournalContents, UserState,
+};
+pub use metadata::{
+    extract as extract_photo_metadata, photos as index_photos, PackPhotos, PhotoMetadata,
+    PhotosReport,
 };
 pub use names::NameError;
 pub use reader::{Frame, Item, PackReader};

@@ -1,6 +1,6 @@
 # ADR 0007: Photo metadata lives in the index, extracted from the originals
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2027-01-01
 
 ## Context

@@ -32,6 +32,9 @@ lepton_jpeg = "0.5.9"
 # `bundled` compiles SQLite from its public-domain amalgamation, so no
 # system SQLite is needed (ADR 0006).
 rusqlite = { version = "0.44", features = ["bundled"] }
+# EXIF reading for the index's photo metadata (ADR 0007). BSD-2-Clause.
+# The package is `kamadak-exif`; its library target is `exif`.
+kamadak-exif = "0.6.2"
 rustix = { version = "1.1", features = ["fs"] }
 thiserror = "2.0"
 zstd = "0.14"

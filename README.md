@@ -72,7 +72,8 @@ What works today, from the command line:
 | `albumen index <index.sqlite> rebuild <pack or folder>...` | Makes the index hold exactly the packs given: each file, or every `.mva` directly inside each folder. What it held before is replaced. A pack that cannot be read is skipped and reported. |
 | `albumen index <index.sqlite> status <pack or folder>...` | Says for each pack whether the index is up to date with it. Nothing is created or changed. |
 | `albumen index <index.sqlite> list` | Prints every entry the index holds: hash, original size, name, codec, offset, and the pack that holds it. Nothing is created or changed. |
-| `albumen index <index.sqlite> find <hash>` | Says where an original named by its BLAKE3 hash is stored, and what it is. When several indexed packs hold the hash, the lowest pack path is shown and the rest are counted. |
+| `albumen index <index.sqlite> find <hash>` | Says where an original named by its BLAKE3 hash is stored, what it is, and — once `photos` has read it — its dimensions, orientation, date taken and camera. |
+| `albumen index <index.sqlite> photos <pack or folder>... [--again]` | Fills the index's photo metadata from the originals: dimensions, orientation, date taken, camera make and model, read from each original's own header after its hash has been proved. A Lepton-compressed original is decoded for this, a fraction of a second each. |
 
 Thumbnails are only a cache and **can always be rebuilt**: delete
 `<pack.mva>.thumbs` and run `build` again. The pack is never written to while
@@ -115,8 +116,8 @@ nothing that does not decode to its recorded hash. A pack is never repaired in
 place: recovery only reads it.
 
 Not implemented yet: format-aware codecs beyond JPEG, HEIC and HEIF
-thumbnails, queries on the index (list and search), photo metadata in the
-index (dimensions, camera, date taken), and the desktop app.
+thumbnails, searching the index by name or by metadata, and the desktop
+app. No GPS coordinates are read: they are your location history.
 
 **Durability caveat:** on some volumes, typically exFAT and FAT USB drives
 and network shares, macOS refuses the full flush and Albumen falls back to a
