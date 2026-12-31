@@ -43,6 +43,7 @@ Format version: `0`.
 - [11. Versioning and compatibility policy](#11-versioning-and-compatibility-policy)
 - [12. Conformance tests](#12-conformance-tests)
 - [13. User data journal](#13-user-data-journal)
+- [14. The SQLite index](#14-the-sqlite-index)
 
 ## 1. Goals and non-goals
 
@@ -83,8 +84,8 @@ Non-goals:
 - **Ancillary** and **critical**: the two kinds of frame type, set by the
   high bit of the type byte. Section 5.
 - **Original bytes**: the file exactly as it was before ingest.
-- **Index**: the SQLite database. A cache of the packs, rebuildable, except
-  for user data (section 6).
+- **Index**: the SQLite database. A cache of the packs, rebuildable
+  without exception (section 14).
 - **Thumbnail**: a derived WebP image, 256 px long edge, kept in the pack's
   sidecar file (section 8).
 
@@ -479,19 +480,18 @@ can be re-extracted from the original bytes, so they belong in the index.
 The pack holds only what is needed to give the original file back: its
 bytes, its name and path, its modified time, and its hash.
 
-The index is rebuildable from packs, **except for user data**:
+The index is rebuildable from packs **without exception**:
 
 | Data                                 | Rebuildable from packs?        |
 | ------------------------------------ | ------------------------------ |
 | File list, sizes, hashes, paths      | Yes                            |
 | Dimensions, camera model, date taken | Yes, by decoding originals     |
 | Thumbnails                           | Yes, by decoding originals     |
-| Albums, favorites, tags, captions    | **No.** This is the user's work. |
+| Albums, favorites, tags, captions    | Yes, from the journal (section 13) |
 
-Until user data is journaled, the index file holds irreplaceable data and
-**must be backed up**. This must be stated in the app and its documentation,
-not only here. User data is journaled in its own file, with its own
-registered record type: section 13.
+User data is journaled in its own file, with its own registered record
+type: section 13. The index itself holds none of it; what the index is and
+holds is section 14.
 
 ### Commit record payload (`0x83`, exactly 64 bytes)
 
@@ -898,3 +898,41 @@ that was never ingested or whose pack is not attached.
 A writer **may** replace the journal with one holding only the current state:
 write the new file, flush it, flush its directory, and only then replace the
 old journal. Until that is done the old journal **must** be left whole.
+
+## 14. The SQLite index
+
+The index is the library's browsing cache: one SQLite file, `index.sqlite`,
+in the library folder (section 13, "Where the file lives"), holding one row
+per committed entry across the packs. It is **a cache**: deleting it loses
+nothing, and `rebuild` recreates it from the packs alone. The journal is
+**not** copied into it; user data is read from the journal when needed, so
+the "rebuildable without exception" statement of section 6 holds. The file
+is named on the command line, like the journal; no default location is set.
+
+The index carries no custom checksums and no torn-tail rules. A damaged,
+stale or old-schema index is deleted and rebuilt. Its schema version is
+stored inside it; a mismatch is treated as no index.
+
+### Schema (version 1)
+
+| Table     | Columns                                                                 |
+| --------- | ----------------------------------------------------------------------- |
+| `meta`    | `schema_version` (one row)                                              |
+| `packs`   | `id`, `path` (unique), `file_length`, `entry_count`                     |
+| `entries` | `hash` (32 bytes), `pack_id`, `frame_offset`, `payload_length`, `original_length`, `codec_id`, `name` (BLOB), `name_encoding` |
+
+- **Names are BLOBs, never text.** A name is stored as its bytes with the
+  entry's encoding flag, exactly as the pack holds them, so a Linux
+  raw-byte name survives the index unchanged.
+- **The pack's identity is its path.** Its rows are valid only while the
+  pack file's length is exactly `file_length`. A pack is append-only and
+  its committed entries are immutable, so an unchanged length means nothing
+  new to index; any other length, or a missing file, makes the pack stale
+  until the next rebuild.
+- **Duplicate hashes are kept**, one row per pack that holds the hash. A
+  lookup returns all of them and picks the lowest pack path, then the
+  lowest frame offset, so an answer is the same on every machine.
+- **Dimensions, camera model and date taken are not in the index yet.**
+  They require a decode pass over the originals (section 6) and are
+  deferred to a later change.
+
