@@ -1,0 +1,114 @@
+# ADR 0006: The SQLite index is a pure cache over the packs
+
+- **Status:** Proposed
+- **Date:** 2026-12-31
+
+## Context
+
+A library is many packs, each holding tens of entries. Listing what a library
+contains today means opening every pack and walking it. That is tolerable for
+one pack and intolerable for a shelf of them, and it cannot answer anything
+but "what is in this pack". ADR 0002 and ADR 0005 both assume a SQLite index
+that makes the library browsable, and ADR 0005 settled where it lives: the
+library folder, beside `journal.mva`. User data is journaled (ADR 0005), so
+nothing irreplaceable depends on the index any more. This ADR decides what
+the index holds, how it stays correct, and what it deliberately does not do.
+
+## Decision
+
+1. **One SQLite file per library**, `index.sqlite`, in the library folder
+   next to `journal.mva`. Like the journal, it is named on the command line;
+   no default location is chosen until a crate for the OS Documents folder
+   is added (ADR 0005 left that open too).
+2. **The index holds only what the packs hold.** One row per committed
+   entry: the BLAKE3 hash, the stored name as bytes plus its encoding flag,
+   the pack file, the entry's frame offset, the stored payload length, the
+   original length, and the codec ID. The pack is named by its path.
+   `SPEC.md` section 14 gives the schema.
+3. **No user data in the index.** Tags, favorites, captions and albums are
+   read from the journal when they are needed, not copied into the index.
+   The journal is megabytes at realistic scale and replays in memory in
+   milliseconds; a second copy would be a second thing to keep current, and
+   it would blur the one sentence a user must be able to trust: *deleting
+   the index loses nothing.*
+4. **Crate: `rusqlite` 0.44 with the `bundled` feature.** MIT; the bundled
+   SQLite amalgamation is public domain; MSRV 1.89.0, under the workspace's
+   1.99.1. Bundled because the system SQLite on Windows cannot be relied on.
+5. **A pack's rows are valid while the pack file is byte-identical in
+   length to what was indexed.** A pack is append-only and its committed
+   entries are immutable, so an unchanged length means nothing new to
+   index. Any other length (shorter, longer, missing file) marks that pack
+   stale: its rows are dropped and it is re-read on the next `rebuild`.
+   The pack's path is its identity. A pack that has been renamed or moved
+   is indexed again as if new, and the rows for the old path are dropped.
+6. **Rebuild is the only repair.** SQLite's own rollback keeps the file
+   whole, but the index gets no custom checksums, no torn-tail machinery,
+   and no journalling of its own. A damaged, stale, or unwanted index is
+   deleted and rebuilt from the packs. This is stated deliberately: the
+   pack's protections exist because the pack is irreplaceable; the index is
+   not, and copying them here would be machinery with nothing to protect.
+7. **Commands:** `albumen index <index.sqlite> rebuild <pack or folder>...`
+   and `albumen index <index.sqlite> status <pack or folder>...`, shaped
+   like `albumen journal <file> ...`. `rebuild` re-reads every pack given
+   (a folder means every `.mva` directly inside it) and replaces the index
+   in one transaction. `status` compares what it was given against what it
+   holds and reports, exiting 1 when something is stale, like `report`.
+   Queries (list, search) come later; this change builds the cache and
+   proves it can be rebuilt.
+
+## Why not materialize user data or photo metadata
+
+- **User data** (above): the journal is small, and the index must stay
+  unconditionally rebuildable.
+- **Dimensions, camera model, date taken**: `SPEC.md` section 6 says they
+  "belong in the index", because they can only be got by decoding
+  originals. That is a real extraction pass over every photograph, and it
+  is deferred. Until it exists, the index is a file list with hashes and
+  locations — which is already what listing a shelf of packs needs.
+
+## Duplicates
+
+Ingest dedupes within and across packs, but a hash can still appear in more
+than one pack (a pack kept deliberately, or packs built by different runs).
+The index keeps every row. A lookup by hash returns all of them and picks
+the lowest pack path, then the lowest frame offset, so an answer is the same
+on every machine.
+
+## What can go wrong, and what is done about it
+
+- **The index file is lost, corrupt, or from an older schema.** Delete it
+  and run `rebuild`. The schema version is stored in the file; a mismatch
+  is treated as no index at all.
+- **A pack changes after indexing** (new commits appended, a shortened or
+  damaged file, deletion). The length check finds it; the pack is stale
+  until the next `rebuild`. `status` says so. Nothing in the pack is
+  touched.
+- **Two indexes for one library.** Possible today because the path is
+  given on the command line. They waste disk and can disagree only while
+  one of them is stale; the packs and the journal are untouched by both.
+- **Concurrent writers.** SQLite's locking applies (WAL mode). One process
+  rebuilding while another reads is safe; two rebuilds at once serialize.
+
+## Consequences
+
+- `SPEC.md` gains section 14, and section 6's "until user data is
+  journaled" caveat is retired: user data is journaled (section 13) and the
+  index is rebuildable without exception.
+- `albumen-core` gains an `index.rs` (schema, open, rebuild, staleness
+  check) and `albumen-cli` gains the `index` command.
+- `rusqlite` joins the workspace. `cargo deny` must accept MIT and the
+  public-domain amalgamation; the `bundled` build needs a C compiler, which
+  all three CI platforms have.
+- The name column stores bytes plus the encoding flag, never SQL text, so
+  a Linux raw-byte name survives the index exactly as it survives the pack.
+
+## Still open
+
+1. **Queries.** Which list and search commands the CLI grows, and their
+   output shape, are the next PR after this one.
+2. **Derived photo metadata.** When dimensions, camera model and date taken
+   join the index, their extraction pass needs its own ADR (it decodes
+   every original once).
+3. **Default location.** Giving `index.sqlite` a default beside the journal
+   in Documents needs a crate for the OS Documents folder (shared with
+   ADR 0005's open question).
