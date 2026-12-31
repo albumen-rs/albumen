@@ -5,7 +5,9 @@
 //! extracts what it can from a damaged pack, `report` describes a pack's
 //! health, `journal` keeps the user's own work (tags, favorites,
 //! captions, albums) in the one file that cannot be rebuilt, and
-//! `thumbnails` makes and inspects the 256 px previews beside a pack.
+//! `thumbnails` makes and inspects the 256 px previews beside a pack, and
+//! `index` makes and inspects the library's SQLite index, a cache of what
+//! the packs hold.
 //!
 //! Exit status: `0` when everything asked for succeeded, `1` when anything
 //! was skipped, failed, or did not verify, `2` for a command-line error.
@@ -107,8 +109,42 @@ enum Command {
         #[command(subcommand)]
         command: ThumbnailsCommand,
     },
+    /// Make and inspect the library's index.
+    ///
+    /// The index is one SQLite file in the library folder that lists what
+    /// the packs hold. It is only a cache: it can be deleted and built
+    /// again from the packs, and it holds none of the user's own work. The
+    /// packs are never written to.
+    Index {
+        /// The index file, `index.sqlite` in the library folder. Created
+        /// by `rebuild`.
+        #[arg(value_name = "INDEX")]
+        index: PathBuf,
+        #[command(subcommand)]
+        command: IndexCommand,
+    },
     /// Print version information.
     Version,
+}
+
+#[derive(Debug, Subcommand)]
+enum IndexCommand {
+    /// Make the index hold exactly the packs given: each file, or every
+    /// `.mva` directly inside each folder. A pack that cannot be read is
+    /// skipped and reported. What was in the index before is replaced.
+    Rebuild {
+        /// The packs or folders of packs to index.
+        #[arg(value_name = "PACK_OR_FOLDER", required = true)]
+        sources: Vec<PathBuf>,
+    },
+    /// Say for each pack given whether the index is up to date with it.
+    /// Nothing is created or changed. A pack is stale when its file's
+    /// length has changed since it was indexed.
+    Status {
+        /// The packs or folders of packs to check.
+        #[arg(value_name = "PACK_OR_FOLDER", required = true)]
+        sources: Vec<PathBuf>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -264,6 +300,7 @@ fn run(command: &Command) -> Result<ExitCode, albumen_core::CoreError> {
         }
         Command::Journal { journal, command } => run_journal(journal, command),
         Command::Thumbnails { pack, command } => run_thumbnails(pack, command),
+        Command::Index { index, command } => run_index(index, command),
         Command::Version => Ok(ExitCode::SUCCESS),
     }
 }
@@ -412,17 +449,120 @@ fn run_thumbnails(
 }
 
 /// Writes bytes to a file that must not already exist, and flushes it.
-fn write_new_file(path: &Path, bytes: &[u8]) -> Result<(), albumen_core::CoreError> {
-    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+fn write_new_file(out: &Path, bytes: &[u8]) -> Result<(), albumen_core::CoreError> {
+    if let Some(parent) = out.parent().filter(|p| !p.as_os_str().is_empty()) {
         fs::create_dir_all(parent)?;
     }
     let mut file = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(path)?;
+        .open(out)?;
     file.write_all(bytes)?;
     file.sync_all()?;
     Ok(())
+}
+
+fn run_index(index: &Path, command: &IndexCommand) -> Result<ExitCode, albumen_core::CoreError> {
+    match command {
+        IndexCommand::Rebuild { sources } => {
+            // The library folder is made on the first change, as for the
+            // journal; the index itself makes no folder.
+            if let Some(parent) = index.parent().filter(|p| !p.as_os_str().is_empty()) {
+                fs::create_dir_all(parent)?;
+            }
+            let report = albumen_core::rebuild_index(index, sources)?;
+            // Warnings first, then the result, as everywhere in this tool.
+            if report.started_over {
+                eprintln!(
+                    "albumen: {} was an index of another schema version. It was started again; nothing is lost, an index is only a cache.",
+                    index.display()
+                );
+            }
+            for (path, reason) in &report.skipped {
+                eprintln!(
+                    "albumen: SKIPPED, not indexed: {}: {reason}",
+                    path.display()
+                );
+            }
+            for pack in &report.packs {
+                if pack.pending > 0 {
+                    eprintln!(
+                        "albumen: {} ends inside a commit: {} entries of it are not indexed. Opening the pack for writing repairs its tail.",
+                        pack.path.display(),
+                        pack.pending
+                    );
+                }
+                if let Some(damage) = &pack.damage {
+                    eprintln!(
+                        "albumen: {} is damaged at {damage}. What was committed before that is indexed; run `albumen report` on it.",
+                        pack.path.display()
+                    );
+                }
+            }
+            if report.removed > 0 {
+                eprintln!(
+                    "albumen: {} pack{} the index held before were not among those given, and are no longer in it",
+                    report.removed,
+                    if report.removed == 1 { "" } else { "s" }
+                );
+            }
+            for pack in &report.packs {
+                println!(
+                    "{}: {} entries, {} bytes",
+                    pack.path.display(),
+                    pack.entries,
+                    pack.file_length
+                );
+            }
+            let entries: usize = report.packs.iter().map(|pack| pack.entries).sum();
+            println!(
+                "index {}: {} packs, {} entries, {} skipped",
+                index.display(),
+                report.packs.len(),
+                entries,
+                report.skipped.len()
+            );
+            let damaged = report
+                .packs
+                .iter()
+                .filter(|pack| pack.damage.is_some())
+                .count();
+            Ok(if report.skipped.is_empty() && damaged == 0 {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            })
+        }
+        IndexCommand::Status { sources } => {
+            let report = albumen_core::index_status(index, sources)?;
+            if !report.existed {
+                eprintln!(
+                    "albumen: there is no index at {}. Run `albumen index {} rebuild <pack or folder>`.",
+                    index.display(),
+                    index.display()
+                );
+            }
+            if report.unchecked > 0 {
+                eprintln!(
+                    "albumen: {} pack{} in the index were not among those given, and were not checked",
+                    report.unchecked,
+                    if report.unchecked == 1 { "" } else { "s" }
+                );
+            }
+            print!("{}", report.render());
+            println!(
+                "index {}: {} of {} packs up to date",
+                index.display(),
+                report.packs.len() - report.problems(),
+                report.packs.len()
+            );
+            Ok(if report.problems() == 0 && report.existed {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            })
+        }
+    }
 }
 
 fn run_journal(

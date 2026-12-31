@@ -1,0 +1,503 @@
+//! `albumen index`, run as a user runs it: rebuild, status.
+//!
+//! Exit status is part of the interface: `0` when everything asked for
+//! succeeded, `1` when anything was skipped, failed, or is not up to date.
+//! The index is only a cache: none of these commands writes to a pack.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// A JPEG, from the codecs crate's fixtures.
+const JPEG: &[u8] = include_bytes!("../../albumen-codecs/tests/fixtures/gradient-baseline.jpg");
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(tag: &str) -> Self {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock after the epoch")
+            .as_nanos();
+        let path = std::env::temp_dir().join("albumen-cli-tests").join(format!(
+            "{}-{}-{nanos}",
+            std::process::id(),
+            tag
+        ));
+        fs::create_dir_all(&path).expect("create temp dir");
+        Self(path)
+    }
+
+    fn join(&self, name: &str) -> PathBuf {
+        self.0.join(name)
+    }
+
+    fn index(&self) -> PathBuf {
+        self.join("library").join("index.sqlite")
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn albumen(args: &[&std::ffi::OsStr]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_albumen"))
+        .args(args)
+        .output()
+        .expect("run albumen")
+}
+
+/// Runs `albumen` with the arguments, each `{dir}` replaced by the
+/// directory's path.
+fn run(dir: &TempDir, args: &[&str]) -> Output {
+    let text: Vec<String> = args
+        .iter()
+        .map(|arg| arg.replace("{dir}", &dir.0.display().to_string()))
+        .collect();
+    let args: Vec<&std::ffi::OsStr> = text
+        .iter()
+        .map(String::as_str)
+        .map(std::ffi::OsStr::new)
+        .collect();
+    albumen(&args)
+}
+
+fn stdout(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+fn stderr(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+/// A path as the tool prints it when it is given with `/`.
+fn slash(path: impl AsRef<std::path::Path>) -> String {
+    path.as_ref()
+        .display()
+        .to_string()
+        .replace(std::path::MAIN_SEPARATOR, "/")
+}
+
+fn code(output: &Output) -> i32 {
+    output.status.code().expect("an exit code")
+}
+
+/// A directory holding one pack of `count` files named `0.jpg` ...,
+/// made with `albumen pack`.
+fn packed(tag: &str, name: &str, count: usize) -> (TempDir, PathBuf) {
+    let dir = TempDir::new(tag);
+    let mut inputs = Vec::new();
+    for i in 0..count {
+        // Distinct bytes, so that no two files are duplicates.
+        let path = dir.join(&format!("{name}-{i}.jpg"));
+        let mut bytes = JPEG.to_vec();
+        bytes.extend_from_slice(&i.to_le_bytes());
+        fs::write(&path, &bytes).expect("write input");
+        inputs.push(path);
+    }
+    let pack = dir.join(&format!("{name}.mva"));
+    let mut args = vec![std::ffi::OsStr::new("pack"), pack.as_os_str()];
+    args.extend(inputs.iter().map(|path| path.as_os_str()));
+    let output = albumen(&args);
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    (dir, pack)
+}
+
+/// Adds one more file to a pack and commits it, so that the file grows.
+fn grow(dir: &TempDir, pack: &Path, name: &str, i: usize) {
+    let path = dir.join(&format!("{name}-{i}.jpg"));
+    let mut bytes = JPEG.to_vec();
+    bytes.extend_from_slice(&i.to_le_bytes());
+    fs::write(&path, &bytes).expect("write input");
+    let output = albumen(&[
+        std::ffi::OsStr::new("pack"),
+        pack.as_os_str(),
+        path.as_os_str(),
+    ]);
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+}
+
+#[test]
+fn rebuild_makes_the_index_and_its_folder_and_status_agrees() {
+    let (dir, pack) = packed("index-build", "photos", 2);
+    let index = dir.index();
+    assert!(!index.exists());
+
+    let output = run(
+        &dir,
+        &[
+            "index",
+            "{dir}/library/index.sqlite",
+            "rebuild",
+            "{dir}/photos.mva",
+        ],
+    );
+    assert_eq!(code(&output), 0, "{}{}", stdout(&output), stderr(&output));
+    assert_eq!(stderr(&output), "", "nothing to warn about");
+    let out = stdout(&output);
+    assert!(
+        out.contains(&format!("{}: 2 entries, ", pack.display())),
+        "{out}"
+    );
+    // Either spelling of the separator may be printed; the path is the same.
+    assert!(
+        slash(&out).contains(&format!(
+            "index {}: 1 packs, 2 entries, 0 skipped",
+            slash(&index)
+        )),
+        "{out}"
+    );
+    assert!(index.is_file(), "the index and its folder are made");
+
+    let output = run(
+        &dir,
+        &[
+            "index",
+            "{dir}/library/index.sqlite",
+            "status",
+            "{dir}/photos.mva",
+        ],
+    );
+    assert_eq!(code(&output), 0, "{}{}", stdout(&output), stderr(&output));
+    let out = stdout(&output);
+    assert!(out.contains("indexed, 2 entries"), "{out}");
+    assert!(out.contains("1 of 1 packs up to date"), "{out}");
+    assert_eq!(stderr(&output), "");
+
+    // Indexed again, it is still up to date.
+    let output = run(
+        &dir,
+        &[
+            "index",
+            "{dir}/library/index.sqlite",
+            "rebuild",
+            "{dir}/photos.mva",
+        ],
+    );
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert_eq!(stderr(&output), "");
+    let output = run(
+        &dir,
+        &[
+            "index",
+            "{dir}/library/index.sqlite",
+            "status",
+            "{dir}/photos.mva",
+        ],
+    );
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert!(
+        stdout(&output).contains("1 of 1 packs up to date"),
+        "{}",
+        stdout(&output)
+    );
+}
+
+#[test]
+fn status_before_any_index_says_so_and_makes_nothing() {
+    let (dir, _) = packed("index-none-yet", "photos", 1);
+
+    let output = run(
+        &dir,
+        &[
+            "index",
+            "{dir}/library/index.sqlite",
+            "status",
+            "{dir}/photos.mva",
+        ],
+    );
+
+    assert_eq!(code(&output), 1);
+    assert!(
+        stderr(&output).contains("there is no index at"),
+        "{}",
+        stderr(&output)
+    );
+    assert!(
+        stdout(&output).contains("not indexed"),
+        "{}",
+        stdout(&output)
+    );
+    assert!(
+        !dir.join("library").exists(),
+        "status makes neither the index nor its folder"
+    );
+}
+
+#[test]
+fn a_pack_that_changed_is_stale_until_indexed_again() {
+    let (dir, pack) = packed("index-stale", "photos", 2);
+    let rebuild = [
+        "index",
+        "{dir}/library/index.sqlite",
+        "rebuild",
+        "{dir}/photos.mva",
+    ];
+    let status = [
+        "index",
+        "{dir}/library/index.sqlite",
+        "status",
+        "{dir}/photos.mva",
+    ];
+    assert_eq!(code(&run(&dir, &rebuild)), 0);
+
+    grow(&dir, &pack, "photos", 2);
+    let output = run(&dir, &status);
+
+    assert_eq!(code(&output), 1);
+    let out = stdout(&output);
+    assert!(out.contains("stale: 2 entries indexed at"), "{out}");
+    assert!(out.contains("the file is"), "{out}");
+    assert!(out.contains("longer)"), "{out}");
+    assert!(out.contains("0 of 1 packs up to date"), "{out}");
+
+    let output = run(&dir, &rebuild);
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert!(
+        stdout(&output).contains("1 packs, 3 entries, 0 skipped"),
+        "{}",
+        stdout(&output)
+    );
+    let output = run(&dir, &status);
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert!(
+        stdout(&output).contains("indexed, 3 entries"),
+        "{}",
+        stdout(&output)
+    );
+}
+
+#[test]
+fn a_deleted_pack_cannot_be_named_and_a_new_one_is_not_indexed() {
+    let (dir, pack) = packed("index-gone", "photos", 1);
+    let rebuild = ["index", "{dir}/library/index.sqlite", "rebuild", "{dir}"];
+    let status = ["index", "{dir}/library/index.sqlite", "status", "{dir}"];
+    assert_eq!(code(&run(&dir, &rebuild)), 0);
+
+    fs::remove_file(&pack).expect("delete the pack");
+    let (other, other_pack) = packed("index-other", "other", 1);
+    let new_pack = dir.join("new.mva");
+    fs::copy(&other_pack, &new_pack).expect("a pack never indexed");
+    drop(other);
+    let output = run(&dir, &status);
+
+    assert_eq!(code(&output), 1);
+    let out = stdout(&output);
+    assert!(
+        out.contains("new.mva") && out.contains("not indexed"),
+        "{out}"
+    );
+    assert!(out.contains("0 of 1 packs up to date"), "{out}");
+    // The deleted pack is still in the index, and was not among those given.
+    assert!(
+        stderr(&output).contains("1 pack in the index were not among those given"),
+        "{}",
+        stderr(&output)
+    );
+
+    // Named directly, the deleted pack is an error.
+    let output = run(
+        &dir,
+        &[
+            "index",
+            "{dir}/library/index.sqlite",
+            "status",
+            "{dir}/photos.mva",
+        ],
+    );
+    assert_eq!(code(&output), 1);
+    assert!(
+        stderr(&output).contains("there is no pack or folder at"),
+        "{}",
+        stderr(&output)
+    );
+}
+
+#[test]
+fn a_folder_means_its_packs_and_what_is_left_out_is_reported() {
+    let (dir, _) = packed("index-folder", "photos", 2);
+    // A journal beside the packs is skipped if the folder is given.
+    let output = run(&dir, &["journal", "{dir}/journal.mva", "album", "Trip"]);
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    fs::write(dir.join("notes.mva"), b"not a pack").expect("not a pack");
+
+    let output = run(
+        &dir,
+        &["index", "{dir}/library/index.sqlite", "rebuild", "{dir}"],
+    );
+
+    assert_eq!(code(&output), 1, "a file that is not a pack fails the run");
+    let err = stderr(&output);
+    assert!(err.contains("SKIPPED, not indexed"), "{err}");
+    assert!(err.contains("notes.mva"), "{err}");
+    assert!(
+        err.contains("journal.mva") && err.contains("journal"),
+        "{err}"
+    );
+    let out = stdout(&output);
+    assert!(out.contains("index "), "{out}");
+    assert!(out.contains("1 packs, 2 entries, 2 skipped"), "{out}");
+}
+
+#[test]
+fn rebuild_leaves_out_what_is_not_given_and_says_so() {
+    let (dir, a) = packed("index-replace", "a", 1);
+    let b = dir.join("b.mva");
+    let input = dir.join("b-0.jpg");
+    let mut bytes = JPEG.to_vec();
+    bytes.push(9);
+    fs::write(&input, &bytes).expect("write input");
+    assert_eq!(
+        code(&albumen(&[
+            std::ffi::OsStr::new("pack"),
+            b.as_os_str(),
+            input.as_os_str()
+        ])),
+        0
+    );
+    assert_eq!(
+        code(&run(
+            &dir,
+            &["index", "{dir}/library/index.sqlite", "rebuild", "{dir}"]
+        )),
+        0
+    );
+
+    let output = run(
+        &dir,
+        &[
+            "index",
+            "{dir}/library/index.sqlite",
+            "rebuild",
+            &format!("{}", a.display()),
+        ],
+    );
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("1 pack the index held before were not among those given"),
+        "{}",
+        stderr(&output)
+    );
+    let out = stdout(&output);
+    assert!(
+        out.contains("index ") && out.contains("1 packs, 1 entries, 0 skipped"),
+        "{out}"
+    );
+    let output = run(
+        &dir,
+        &[
+            "index",
+            "{dir}/library/index.sqlite",
+            "status",
+            &format!("{}", b.display()),
+        ],
+    );
+    assert_eq!(code(&output), 1);
+    assert!(
+        stdout(&output).contains("not indexed"),
+        "{}",
+        stdout(&output)
+    );
+}
+
+#[test]
+fn a_path_that_is_not_there_is_an_error_and_the_index_is_untouched() {
+    let (dir, _) = packed("index-no-path", "photos", 1);
+    let index = dir.index();
+    let rebuild = ["index", "{dir}/library/index.sqlite", "rebuild", "{dir}"];
+    assert_eq!(code(&run(&dir, &rebuild)), 0);
+    let before = fs::read(&index).expect("read the index");
+
+    let output = run(
+        &dir,
+        &[
+            "index",
+            "{dir}/library/index.sqlite",
+            "rebuild",
+            "{dir}/no-such-folder",
+        ],
+    );
+
+    assert_eq!(code(&output), 1);
+    assert!(
+        stderr(&output).contains("there is no pack or folder at"),
+        "{}",
+        stderr(&output)
+    );
+    assert_eq!(
+        fs::read(&index).expect("read the index"),
+        before,
+        "the index is as it was"
+    );
+
+    let output = run(
+        &dir,
+        &[
+            "index",
+            "{dir}/library/index.sqlite",
+            "status",
+            "{dir}/no-such-folder",
+        ],
+    );
+    assert_eq!(code(&output), 1);
+}
+
+#[test]
+fn a_file_that_is_not_an_index_is_refused_and_left_alone() {
+    let (dir, _) = packed("index-foreign", "photos", 1);
+    let index = dir.join("not-an-index.sqlite");
+    fs::write(&index, b"someone's file").expect("a file");
+
+    let output = run(
+        &dir,
+        &[
+            "index",
+            "{dir}/not-an-index.sqlite",
+            "rebuild",
+            "{dir}/photos.mva",
+        ],
+    );
+
+    assert_eq!(code(&output), 1);
+    assert!(
+        stderr(&output).contains("is not an Albumen index"),
+        "{}",
+        stderr(&output)
+    );
+    assert_eq!(fs::read(&index).expect("unchanged"), b"someone's file");
+}
+
+#[test]
+fn the_index_is_never_the_only_copy_the_pack_is_never_written_to() {
+    let (dir, _) = packed("index-untouched", "photos", 2);
+    let index = dir.index();
+    let rebuild = ["index", "{dir}/library/index.sqlite", "rebuild", "{dir}"];
+    let status = ["index", "{dir}/library/index.sqlite", "status", "{dir}"];
+    let files = |dir: &TempDir| -> Vec<(PathBuf, Vec<u8>)> {
+        let mut all: Vec<(PathBuf, Vec<u8>)> = Vec::new();
+        for entry in fs::read_dir(&dir.0).expect("list") {
+            let path = entry.expect("entry").path();
+            if path.is_file() && path.extension().is_some_and(|e| e == "mva") {
+                all.push((path.clone(), fs::read(path).expect("read")));
+            }
+        }
+        all.sort();
+        all
+    };
+    let before = files(&dir);
+
+    assert_eq!(code(&run(&dir, &rebuild)), 0);
+    assert_eq!(code(&run(&dir, &status)), 0);
+
+    assert_eq!(files(&dir), before, "no pack was written to");
+    // Delete the index: everything is made again from the packs.
+    fs::remove_file(&index).expect("delete the index");
+    assert_eq!(code(&run(&dir, &rebuild)), 0);
+    assert_eq!(code(&run(&dir, &status)), 0);
+    assert!(stdout(&run(&dir, &status)).contains("1 of 1 packs up to date"));
+}
