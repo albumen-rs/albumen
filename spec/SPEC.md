@@ -924,11 +924,16 @@ stored inside it; a mismatch is treated as no index.
 - **Names are BLOBs, never text.** A name is stored as its bytes with the
   entry's encoding flag, exactly as the pack holds them, so a Linux
   raw-byte name survives the index unchanged.
-- **The pack's identity is its path.** Its rows are valid only while the
-  pack file's length is exactly `file_length`. A pack is append-only and
-  its committed entries are immutable, so an unchanged length means nothing
-  new to index; any other length, or a missing file, makes the pack stale
-  until the next rebuild.
+- **The pack's identity is its absolute path.** Its rows are valid only
+  while the pack file's length is exactly `file_length`. A pack is
+  append-only and its committed entries are immutable, so an unchanged
+  length means nothing new to index; any other length makes the pack stale
+  until the next rebuild. `frame_offset` is the offset of the entry's own
+  frame, and `payload_length` the length of its block's payload, the bytes
+  the original takes in the pack.
+- **A pack is indexed by its committed entries only**: an entry counts
+  once its commit record has been validated. A pack whose file is gone
+  cannot be given to be checked; its rows go at the next rebuild.
 - **Duplicate hashes are kept**, one row per pack that holds the hash. A
   lookup returns all of them and picks the lowest pack path, then the
   lowest frame offset, so an answer is the same on every machine.
