@@ -105,8 +105,12 @@ final state of 50,000 photographs with tags and captions is about 5 MB.
    their members, favorites, tags, captions), never overwriting, flushed.
    An export of a damaged journal describes only what was committed before
    the damage and says so on standard error, exiting 1.
-2. **Compaction trigger.** When should compaction run: at a size, at a ratio
-   of dead to live records, or only on request?
+2. **Compaction trigger.** Answered 2027-01-01: only on request, as
+   `albumen journal <file> compact`. The journal is irreplaceable, so it
+   is never rewritten on its own; the command refuses a damaged journal
+   or one ending in an interrupted change, writes the new file beside the
+   old one with one commit per record, reads it back and compares its
+   state, and only then renames it over the old journal.
 3. **Portable IDs.** Records name photographs by their BLAKE3 hash, which is
    stable everywhere. Albums are named by an ID the writer chooses. Should
    that ID be derived from something meaningful instead?

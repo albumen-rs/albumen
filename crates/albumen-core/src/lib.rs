@@ -36,7 +36,8 @@ pub use ingest::{
     ingest, is_pack_in_sequence, IngestItem, IngestOptions, IngestReport, PackReport, Skipped,
 };
 pub use journal::{
-    copy_journal, export_text, read_journal, read_journal_from, Journal, JournalContents, UserState,
+    compact_journal, copy_journal, export_text, read_journal, read_journal_from, Journal,
+    JournalCompacted, JournalContents, UserState,
 };
 pub use names::NameError;
 pub use reader::{Frame, Item, PackReader};

@@ -530,3 +530,118 @@ fn export_text_of_an_empty_journal_says_so() {
     );
     assert!(!text.contains("favorites\n"), "{text}");
 }
+
+#[test]
+fn compact_keeps_the_state_drops_the_history_and_the_work_continues() {
+    let dir = TempDir::new("compact");
+    ok(&journal(&dir, &["tag", A, "Paris"]), "tag");
+    ok(&journal(&dir, &["tag", A, "paris"]), "second tag");
+    ok(&journal(&dir, &["favorite", B]), "favorite");
+    ok(&journal(&dir, &["album", "Trip 2019"]), "album");
+    ok(&journal(&dir, &["album-add", "1", A]), "member");
+    ok(
+        &journal(&dir, &["caption", A, "the whole family"]),
+        "caption",
+    );
+    // History that compaction is for losing: a favorite made and undone.
+    ok(&journal(&dir, &["favorite", A]), "favorite again");
+    ok(&journal(&dir, &["unfavorite", A]), "unfavorite");
+
+    let path = dir.journal();
+    let size_before = std::fs::read(&path).expect("read").len();
+
+    let output = journal(&dir, &["compact"]);
+    ok(&output, "compact");
+    let note = stdout(&output);
+    assert!(
+        note.contains(&format!("compacted, {size_before} bytes to ")),
+        "{note}"
+    );
+    assert!(note.contains("The history of changes is gone"), "{note}");
+    assert!(note.contains("Back this file up"), "{note}");
+    let size_after = std::fs::read(&path).expect("read").len();
+    assert!(size_after < size_before, "{size_before} to {size_after}");
+
+    // The state is exactly what it was, and the next album continues the
+    // IDs the state holds.
+    let output = journal(&dir, &["show"]);
+    ok(&output, "show after compact");
+    let text = stdout(&output);
+    assert!(
+        text.contains("1 albums, 1 favorites, 1 originals tagged, 1 captions"),
+        "{text}"
+    );
+    assert!(text.contains("album 1: Trip 2019"), "{text}");
+    assert!(text.contains(&format!("tags {A}: Paris, paris")), "{text}");
+    let output = journal(&dir, &["album", "Later"]);
+    ok(&output, "album after compact");
+    assert!(stdout(&output).contains("album 2"), "{}", stdout(&output));
+
+    // A journal that is already only its state compacts cleanly again.
+    let output = journal(&dir, &["compact"]);
+    ok(&output, "compact again");
+}
+
+#[test]
+fn compact_refuses_a_damaged_journal_and_an_interrupted_change() {
+    let dir = TempDir::new("compact-refuse");
+    ok(&journal(&dir, &["favorite", A]), "favorite");
+    ok(&journal(&dir, &["tag", A, "Paris"]), "tag");
+
+    // Damage: one bit inside the first record's frame.
+    let path = dir.journal();
+    let mut bytes = std::fs::read(&path).expect("read");
+    let inside = 32 + 68 + 4;
+    bytes[inside] ^= 0x01;
+    std::fs::write(&path, &bytes).expect("write");
+
+    let output = journal(&dir, &["compact"]);
+    assert_eq!(code(&output), 1);
+    let err = stderr(&output);
+    assert!(err.contains("compaction is refused"), "{err}");
+    assert!(err.contains("damaged"), "{err}");
+    assert!(err.contains("export-text"), "{err}");
+    assert_eq!(
+        std::fs::read(&path).expect("read"),
+        bytes,
+        "the journal was not touched"
+    );
+
+    // An interrupted change: a record frame with no commit record. The
+    // flipped bit is undone first, so the journal is whole again apart
+    // from the bare frame.
+    let mut bytes = std::fs::read(&path).expect("read");
+    bytes[inside] ^= 0x01;
+    let frame = encode_frame(
+        ItemType::UserData.to_u8(),
+        0,
+        bytes.len() as u64,
+        &UserRecord::caption([2; 32], "never committed")
+            .expect("caption")
+            .encode()
+            .expect("encode"),
+    );
+    bytes.extend_from_slice(&frame);
+    std::fs::write(&path, &bytes).expect("write");
+
+    let output = journal(&dir, &["compact"]);
+    assert_eq!(code(&output), 1);
+    let err = stderr(&output);
+    assert!(err.contains("interrupted change"), "{err}");
+    assert!(err.contains("repair its tail"), "{err}");
+    assert_eq!(
+        std::fs::read(&path).expect("read"),
+        bytes,
+        "the journal was not touched"
+    );
+
+    // No journal at all.
+    let other = TempDir::new("compact-none");
+    let output = journal(&other, &["compact"]);
+    assert_eq!(code(&output), 1);
+    assert!(
+        stderr(&output).contains("no journal"),
+        "{}",
+        stderr(&output)
+    );
+}
