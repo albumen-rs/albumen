@@ -82,6 +82,23 @@ fn slash(path: impl AsRef<std::path::Path>) -> String {
         .replace(std::path::MAIN_SEPARATOR, "/")
 }
 
+/// A path as the tool prints a pack's: absolute, without the verbatim
+/// `\\?\` prefix `fs::canonicalize` adds on Windows. A pack is printed by
+/// the path the index stores, not the way it was given, and one machine's
+/// temp folder may be spelled in its 8.3 short form while the tool
+/// canonicalizes it to the long one.
+fn absolute(path: &std::path::Path) -> String {
+    let found = fs::canonicalize(path).expect("the file is there");
+    let text = found.display().to_string();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = text.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        text
+    }
+}
+
 fn code(output: &Output) -> i32 {
     output.status.code().expect("an exit code")
 }
@@ -140,7 +157,7 @@ fn rebuild_makes_the_index_and_its_folder_and_status_agrees() {
     assert_eq!(stderr(&output), "", "nothing to warn about");
     let out = stdout(&output);
     assert!(
-        out.contains(&format!("{}: 2 entries, ", pack.display())),
+        out.contains(&format!("{}: 2 entries, ", absolute(&pack))),
         "{out}"
     );
     // Either spelling of the separator may be printed; the path is the same.
