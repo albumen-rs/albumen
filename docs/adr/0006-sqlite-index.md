@@ -138,9 +138,10 @@ on every machine.
    pack order) and `albumen index find <hash>` (the entry for a hash, by
    the duplicate pick rule, with the other packs holding it counted).
    Finding by name, and any richer search, is still open.
-2. **Derived photo metadata.** When dimensions, camera model and date taken
-   join the index, their extraction pass needs its own ADR (it decodes
-   every original once).
+2. **Derived photo metadata.** Answered by ADR 0007: dimensions and EXIF
+   fields live in a `photos` table (schema version 2), filled by
+   `albumen index photos`, which restores and proves each original
+   before reading its headers.
 3. **Default location.** Giving `index.sqlite` a default beside the journal
    in Documents needs a crate for the OS Documents folder (shared with
    ADR 0005's open question).
