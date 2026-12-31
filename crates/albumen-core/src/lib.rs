@@ -7,6 +7,8 @@
 //! [`journal`] keeps the user's own work, albums, favorites, tags and
 //! captions, in a file of its own that nothing can rebuild. [`thumbs`]
 //! keeps each pack's thumbnails in a sidecar file that is only a cache.
+//! [`index`] is the SQLite index of what the packs hold, which is only a
+//! cache too.
 //! [`reader`] and [`writer`] are the streaming reader and the two-barrier
 //! writer underneath them.
 //!
@@ -15,6 +17,7 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod index;
 pub mod ingest;
 pub mod journal;
 pub mod names;
@@ -25,6 +28,10 @@ pub mod thumbs;
 pub mod verify;
 pub mod writer;
 
+pub use index::{
+    packs_in, rebuild as rebuild_index, status as index_status, Index, IndexError, IndexReport,
+    IndexedPack, PackIndexed, PackState, PackStatus, StatusReport, SCHEMA_VERSION,
+};
 pub use ingest::{
     ingest, is_pack_in_sequence, IngestItem, IngestOptions, IngestReport, PackReport, Skipped,
 };
@@ -124,4 +131,8 @@ pub enum CoreError {
     /// The journal was asked to seal. It never is.
     #[error("the journal is never sealed")]
     JournalIsNeverSealed,
+    /// The SQLite index could not be read or written. No pack or journal
+    /// is touched by the index.
+    #[error(transparent)]
+    Index(#[from] IndexError),
 }
