@@ -145,10 +145,23 @@ enum IndexCommand {
         #[arg(value_name = "PACK_OR_FOLDER", required = true)]
         sources: Vec<PathBuf>,
     },
-    /// Print every entry the index holds, one per line: hash, original
-    /// size, name, and the pack and offset that hold it. Nothing is
+    /// Print entries the index holds, one per line. Without `--taken`,
+    /// every entry in pack order; with it, only entries whose camera
+    /// wrote a date taken, in date order, oldest first. Nothing is
     /// created or changed.
-    List,
+    List {
+        /// Only entries with a date taken, sorted by it.
+        #[arg(long)]
+        taken: bool,
+    },
+    /// Print the entries whose stored name holds the text, as bytes,
+    /// compared exactly: `Paris` does not find `paris`. Nothing is
+    /// created or changed.
+    Search {
+        /// The text to find in the name.
+        #[arg(value_name = "TEXT")]
+        text: String,
+    },
     /// Say where an original named by its BLAKE3 hash is stored, and what
     /// it is. When several indexed packs hold the same hash, the lowest
     /// pack path wins, and the others are counted.
@@ -602,7 +615,7 @@ fn run_index(index: &Path, command: &IndexCommand) -> Result<ExitCode, albumen_c
                 ExitCode::FAILURE
             })
         }
-        IndexCommand::List => {
+        IndexCommand::List { taken } => {
             let Some(store) = albumen_core::Index::open_existing(index)? else {
                 return Err(problem(format!(
                     "there is no index at {}. Run `albumen index {} rebuild <pack or folder>` first.",
@@ -610,8 +623,57 @@ fn run_index(index: &Path, command: &IndexCommand) -> Result<ExitCode, albumen_c
                     index.display()
                 )));
             };
-            let entries = store.entries()?;
-            let packs = store.packs()?.len();
+            if *taken {
+                let entries = store.by_taken()?;
+                for (entry, taken_at) in &entries {
+                    println!(
+                        "{}  {}  {} bytes  {}  in {}",
+                        taken_at,
+                        hex(&entry.hash),
+                        entry.original_length,
+                        String::from_utf8_lossy(&entry.name),
+                        entry.pack.display()
+                    );
+                }
+                println!(
+                    "index {}: {} of {} entries have a date taken, oldest first",
+                    index.display(),
+                    entries.len(),
+                    store.len()?
+                );
+            } else {
+                let entries = store.entries()?;
+                let packs = store.packs()?.len();
+                for entry in &entries {
+                    println!(
+                        "{}  {} bytes  {}  codec {} at offset {} in {}",
+                        hex(&entry.hash),
+                        entry.original_length,
+                        String::from_utf8_lossy(&entry.name),
+                        entry.codec_id,
+                        entry.frame_offset,
+                        entry.pack.display()
+                    );
+                }
+                println!(
+                    "index {}: {} entries in {} pack{}",
+                    index.display(),
+                    entries.len(),
+                    packs,
+                    if packs == 1 { "" } else { "s" }
+                );
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        IndexCommand::Search { text } => {
+            let Some(store) = albumen_core::Index::open_existing(index)? else {
+                return Err(problem(format!(
+                    "there is no index at {}. Run `albumen index {} rebuild <pack or folder>` first.",
+                    index.display(),
+                    index.display()
+                )));
+            };
+            let entries = store.search_names(text.as_bytes())?;
             for entry in &entries {
                 println!(
                     "{}  {} bytes  {}  codec {} at offset {} in {}",
@@ -624,11 +686,11 @@ fn run_index(index: &Path, command: &IndexCommand) -> Result<ExitCode, albumen_c
                 );
             }
             println!(
-                "index {}: {} entries in {} pack{}",
+                "index {}: {} entr{} with {} in the name",
                 index.display(),
                 entries.len(),
-                packs,
-                if packs == 1 { "" } else { "s" }
+                if entries.len() == 1 { "y" } else { "ies" },
+                text
             );
             Ok(ExitCode::SUCCESS)
         }

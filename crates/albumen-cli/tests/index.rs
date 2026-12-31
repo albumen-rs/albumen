@@ -843,3 +843,130 @@ fn photos_without_an_index_says_rebuild_first() {
     assert!(err.contains("rebuild"), "{err}");
     assert!(!dir.join("library").exists(), "photos makes nothing");
 }
+
+const DATED_2020: &[u8] = include_bytes!("../../albumen-core/tests/fixtures/exif-date-2020.jpg");
+const DATED_2023: &[u8] = include_bytes!("../../albumen-core/tests/fixtures/exif-date-2023.jpg");
+
+#[test]
+fn list_taken_sorts_by_the_date_the_camera_wrote() {
+    let (dir, pack) = packed("index-list-taken", "photos", 1);
+    let older = dir.join("older.jpg");
+    let newer = dir.join("newer.jpg");
+    fs::write(&older, DATED_2020).expect("write older");
+    fs::write(&newer, DATED_2023).expect("write newer");
+    for input in [&older, &newer] {
+        assert_eq!(
+            code(&albumen(&[
+                std::ffi::OsStr::new("pack"),
+                pack.as_os_str(),
+                input.as_os_str(),
+            ])),
+            0
+        );
+    }
+    assert_eq!(
+        code(&run(
+            &dir,
+            &[
+                "index",
+                "{dir}/library/index.sqlite",
+                "rebuild",
+                "{dir}/photos.mva"
+            ]
+        )),
+        0
+    );
+    assert_eq!(
+        code(&run(
+            &dir,
+            &[
+                "index",
+                "{dir}/library/index.sqlite",
+                "photos",
+                "{dir}/photos.mva"
+            ]
+        )),
+        0
+    );
+
+    let output = run(
+        &dir,
+        &["index", "{dir}/library/index.sqlite", "list", "--taken"],
+    );
+    assert_eq!(code(&output), 0, "{}{}", stdout(&output), stderr(&output));
+    let out = stdout(&output);
+    assert!(
+        out.contains("taken 2020-01-01") || out.contains("2020-01-01 08:00:00"),
+        "{out}"
+    );
+    let older_at = out.find("2020-01-01").expect("the older date");
+    let newer_at = out.find("2023-12-24").expect("the newer date");
+    assert!(older_at < newer_at, "oldest first: {out}");
+    assert!(out.contains("2 of 3 entries have a date taken"), "{out}");
+    assert!(
+        !out.contains("photos-0.jpg"),
+        "the undated entry is not in the date list: {out}"
+    );
+}
+
+#[test]
+fn search_finds_names_exactly_and_says_so() {
+    let (dir, _) = packed("index-search", "trip", 2);
+    assert_eq!(
+        code(&run(
+            &dir,
+            &[
+                "index",
+                "{dir}/library/index.sqlite",
+                "rebuild",
+                "{dir}/trip.mva"
+            ]
+        )),
+        0
+    );
+
+    let output = run(
+        &dir,
+        &["index", "{dir}/library/index.sqlite", "search", "trip-0"],
+    );
+    assert_eq!(code(&output), 0, "{}{}", stdout(&output), stderr(&output));
+    let out = stdout(&output);
+    assert!(out.contains("trip-0.jpg"), "{out}");
+    assert!(!out.contains("trip-1.jpg"), "{out}");
+    assert!(out.contains("1 entry with trip-0 in the name"), "{out}");
+
+    let output = run(
+        &dir,
+        &["index", "{dir}/library/index.sqlite", "search", "trip"],
+    );
+    assert_eq!(code(&output), 0, "{}{}", stdout(&output), stderr(&output));
+    assert!(
+        stdout(&output).contains("2 entries with trip in the name"),
+        "{}",
+        stdout(&output)
+    );
+
+    // Exact bytes: upper case finds nothing in a lower-case name.
+    let output = run(
+        &dir,
+        &["index", "{dir}/library/index.sqlite", "search", "TRIP"],
+    );
+    assert_eq!(code(&output), 0);
+    assert!(
+        stdout(&output).contains("0 entries with TRIP"),
+        "{}",
+        stdout(&output)
+    );
+
+    // And with no index, the same refusal the other queries give.
+    let output = run(
+        &dir,
+        &["index", "{dir}/library/index.sqlite2", "search", "trip"],
+    );
+    assert_eq!(code(&output), 1);
+    assert!(
+        stderr(&output).contains("there is no index at"),
+        "{}",
+        stderr(&output)
+    );
+}
