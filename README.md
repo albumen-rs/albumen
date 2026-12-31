@@ -48,7 +48,7 @@ any release.
 | Phase | Scope                                            | State            |
 | ----- | ------------------------------------------------ | ---------------- |
 | 1     | Benchmarks over a permissive photo corpus        | Not started      |
-| 2     | Format specification and CLI (`pack`, `unpack`, `verify`, `recover`, `report`, `journal`, `thumbnails`) | Working end to end |
+| 2     | Format specification and CLI (`pack`, `unpack`, `verify`, `recover`, `report`, `journal`, `thumbnails`, `index`) | Working end to end |
 | 3     | Fuzzing and test vectors                        | Not started      |
 | 4     | Desktop app (Tauri + React)                     | Not started      |
 
@@ -67,11 +67,23 @@ What works today, from the command line:
 | `albumen thumbnails <pack.mva> build` | Makes the 256 px WebP thumbnail of every committed JPEG, PNG, GIF, WebP, BMP and TIFF in the pack, upright, and appends it to `<pack.mva>.thumbs`. Entries already done are left alone; `--again` makes them again and then rewrites the file with only the newest thumbnail of each. |
 | `albumen thumbnails <pack.mva> status` | Says how many of the pack's originals have a thumbnail. Nothing is created or changed. |
 | `albumen thumbnails <pack.mva> extract <hash> <file>` | Writes one thumbnail to a file. Never overwrites a file. |
+| `albumen index <index.sqlite> rebuild <pack or folder>...` | Makes the index hold exactly the packs given: each file, or every `.mva` directly inside each folder. What it held before is replaced. A pack that cannot be read is skipped and reported. |
+| `albumen index <index.sqlite> status <pack or folder>...` | Says for each pack whether the index is up to date with it. Nothing is created or changed. |
 
 Thumbnails are only a cache and **can always be rebuilt**: delete
 `<pack.mva>.thumbs` and run `build` again. The pack is never written to while
 they are made, and a pack without its thumbnails is complete. Other formats
 (HEIC and HEIF among them) get no thumbnail yet and are listed as skipped.
+
+The index is one SQLite file, `index.sqlite`, in the library folder
+(`Documents\Albumen`). It lists what the packs hold, one row per committed
+entry, so a library can be browsed without opening every pack. It is only a
+cache and **can always be rebuilt**: delete it and run `rebuild` again. It
+holds none of your own work, which is in the journal, and no pack is ever
+written to while it is made. A pack is up to date in it while the pack file's
+length is unchanged; after you pack more into it, `status` says it is stale
+and `rebuild` reads it again. A pack or folder you name that is not there is
+an error, and the index is left as it was.
 
 Tags, favorites, captions and albums are your own work and **cannot be
 rebuilt** from the packs. They live in one journal file, `journal.mva`,
@@ -98,8 +110,9 @@ Recovery never presents a file found after the damage as committed, and writes
 nothing that does not decode to its recorded hash. A pack is never repaired in
 place: recovery only reads it.
 
-Not implemented yet: format-aware codecs beyond JPEG, thumbnails, the
-SQLite index, and the desktop app.
+Not implemented yet: format-aware codecs beyond JPEG, HEIC and HEIF
+thumbnails, queries on the index (list and search), photo metadata in the
+index (dimensions, camera, date taken), and the desktop app.
 
 **Durability caveat:** on some volumes, typically exFAT and FAT USB drives
 and network shares, macOS refuses the full flush and Albumen falls back to a

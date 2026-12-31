@@ -1,6 +1,6 @@
 # ADR 0006: The SQLite index is a pure cache over the packs
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-31
 
 ## Context
@@ -37,8 +37,10 @@ the index holds, how it stays correct, and what it deliberately does not do.
 5. **A pack's rows are valid while the pack file is byte-identical in
    length to what was indexed.** A pack is append-only and its committed
    entries are immutable, so an unchanged length means nothing new to
-   index. Any other length (shorter, longer, missing file) marks that pack
-   stale: its rows are dropped and it is re-read on the next `rebuild`.
+   index. Any other length (shorter, longer) marks that pack stale: its
+   rows are dropped and it is re-read on the next `rebuild`. A pack whose
+   file is gone cannot be given at all (every path given must be there);
+   it stays in the index only until the next `rebuild`, which drops it.
    The pack's path is its identity. A pack that has been renamed or moved
    is indexed again as if new, and the rows for the old path are dropped.
 6. **Rebuild is the only repair.** SQLite's own rollback keeps the file
@@ -52,9 +54,37 @@ the index holds, how it stays correct, and what it deliberately does not do.
    like `albumen journal <file> ...`. `rebuild` re-reads every pack given
    (a folder means every `.mva` directly inside it) and replaces the index
    in one transaction. `status` compares what it was given against what it
-   holds and reports, exiting 1 when something is stale, like `report`.
+   holds and reports, exiting 1 when any pack given is not up to date,
+   like `report`. Every pack or folder given must be there: a misspelled
+   name is an error before the index is touched, not an empty result.
    Queries (list, search) come later; this change builds the cache and
    proves it can be rebuilt.
+
+## What the implementation chose
+
+Details the decision above left open, settled while building it:
+
+- **One file, no sidecars.** The index uses SQLite's rollback journal, not
+  WAL, so there is no `-wal` or `-shm` file beside it and "delete it" means
+  one file.
+- **`payload_length` is the length of the entry's block payload**, the
+  bytes the original takes in the pack (codec, params, data), read from
+  the block frame's own header. `original_length` is the original's size.
+- **A pack's path is stored absolute.** The same pack spelled two ways is
+  one pack. A path that is not valid UTF-8 is refused, since it cannot be
+  a key; names inside packs are never text and are not affected.
+- **Entries count as committed once their commit record is validated.**
+  Entries of an interrupted commit are not indexed and are reported.
+- **A damaged pack has what was committed before the damage indexed**, and
+  the damage reported; the run then exits 1. A pack that cannot be read at
+  all is skipped, reported, and also exits 1.
+- **A pack's header alone is an empty pack**, valid, with nothing to
+  index.
+- **A file at the index's path that is not an Albumen index is refused and
+  left alone**, whatever it is. One of another Albumen schema version is
+  started again by `rebuild`, since it is a cache, and refused by `status`.
+- **`status` makes nothing**: neither the index nor its folder. `rebuild`
+  makes the library folder on its first run, as the journal does.
 
 ## Why not materialize user data or photo metadata
 
@@ -77,17 +107,17 @@ on every machine.
 ## What can go wrong, and what is done about it
 
 - **The index file is lost, corrupt, or from an older schema.** Delete it
-  and run `rebuild`. The schema version is stored in the file; a mismatch
-  is treated as no index at all.
+  and run `rebuild`. The schema version is stored in the file; one of
+  another version is treated as no index at all and made again by
+  `rebuild`.
 - **A pack changes after indexing** (new commits appended, a shortened or
-  damaged file, deletion). The length check finds it; the pack is stale
-  until the next `rebuild`. `status` says so. Nothing in the pack is
-  touched.
+  damaged file). The length check finds it; the pack is stale until the
+  next `rebuild`. `status` says so. Nothing in the pack is touched.
 - **Two indexes for one library.** Possible today because the path is
   given on the command line. They waste disk and can disagree only while
   one of them is stale; the packs and the journal are untouched by both.
-- **Concurrent writers.** SQLite's locking applies (WAL mode). One process
-  rebuilding while another reads is safe; two rebuilds at once serialize.
+- **Concurrent writers.** SQLite's locking applies. One process rebuilding
+  while another reads is safe; two rebuilds at once serialize.
 
 ## Consequences
 

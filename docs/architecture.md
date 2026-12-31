@@ -23,8 +23,8 @@ flow of data through them. Status: pre-alpha, most of it is stubs.
 | ---------------- | ----------------------------------------------------------------- | ----------------------------------- |
 | `albumen-format` | On-disk layout: constants, frame, block, entry, commit record, and an in-memory log replay. No codecs. | `blake3`, `thiserror`               |
 | `albumen-codecs` | One module per codec. Transforms bytes, knows nothing about packs. | `albumen-format`, `zstd`, `lepton_jpeg`, `thiserror` |
-| `albumen-core`   | Reading and writing packs, then ingest, dedupe, verify, unpack, report, recover, the journal, and the thumbnail sidecar beside each pack. | `albumen-format`, `albumen-codecs`, `blake3`, `image`, `image-webp`, `thiserror` |
-| `albumen-cli`    | `albumen` binary: `pack`, `unpack`, `verify`, `recover`, `report`, `journal`, `thumbnails`, `version`. | `albumen-core`, `albumen-format`, `clap` |
+| `albumen-core`   | Reading and writing packs, then ingest, dedupe, verify, unpack, report, recover, the journal, the thumbnail sidecar beside each pack, and the SQLite index. | `albumen-format`, `albumen-codecs`, `blake3`, `image`, `image-webp`, `rusqlite`, `thiserror` |
+| `albumen-cli`    | `albumen` binary: `pack`, `unpack`, `verify`, `recover`, `report`, `journal`, `thumbnails`, `index`, `version`. | `albumen-core`, `albumen-format`, `clap` |
 | `albumen-bench`  | Benchmark harness (placeholder).                                  | none yet                            |
 | `app/`           | Tauri + React desktop shell (placeholder, Phase 3).               | none yet                            |
 
