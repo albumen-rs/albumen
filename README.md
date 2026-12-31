@@ -63,6 +63,7 @@ What works today, from the command line:
 | `albumen recover <pack.mva> <dir>` | For a damaged pack. Writes every original it can prove: the committed ones, then what is found after the damage, marked *commit unverified*. `--ignore-critical` goes past frames of a kind this tool does not know. |
 | `albumen journal <journal.mva> show` | Prints the tags, favorites, captions and albums the journal holds. |
 | `albumen journal <journal.mva> export <file>` | Copies the journal. Never overwrites a file. |
+| `albumen journal <journal.mva> export-text <file>` | Writes the journal's state as a readable text file, so your work can be read without Albumen. Never overwrites a file. |
 | `albumen journal <journal.mva> tag <hash> <tag>` | Also `untag`, `favorite`, `unfavorite`, `caption <hash> [text]`, `album <name>`, `album-add <id> <hash>`, `album-remove <id> <hash>`, `album-delete <id>`. |
 | `albumen thumbnails <pack.mva> build` | Makes the 256 px WebP thumbnail of every committed JPEG, PNG, GIF, WebP, BMP and TIFF in the pack, upright, and appends it to `<pack.mva>.thumbs`. Entries already done are left alone; `--again` makes them again and then rewrites the file with only the newest thumbnail of each. |
 | `albumen thumbnails <pack.mva> status` | Says how many of the pack's originals have a thumbnail. Nothing is created or changed. |

@@ -100,8 +100,11 @@ final state of 50,000 photographs with tags and captions is about 5 MB.
 
 ## Still open
 
-1. **Export.** Should the journal have a human-readable export (a text file
-   of tags and captions), so that the data outlives Albumen?
+1. **Export.** Answered 2027-01-01: `albumen journal <file> export-text
+   <out>` writes the committed state as a readable text file (albums with
+   their members, favorites, tags, captions), never overwriting, flushed.
+   An export of a damaged journal describes only what was committed before
+   the damage and says so on standard error, exiting 1.
 2. **Compaction trigger.** When should compaction run: at a size, at a ratio
    of dead to live records, or only on request?
 3. **Portable IDs.** Records name photographs by their BLAKE3 hash, which is
