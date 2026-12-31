@@ -176,6 +176,12 @@ enum JournalCommand {
         /// Where to write the text.
         out: PathBuf,
     },
+    /// Rewrite the journal to hold only the current state, dropping the
+    /// history of changes. The new journal is written beside this one,
+    /// checked against the state it was written from, and only then
+    /// replaces it; until then this journal is left whole. A journal that
+    /// is damaged, or ends in an interrupted change, is refused.
+    Compact,
     /// Tag an original, named by its BLAKE3 hash.
     Tag {
         /// The original's BLAKE3 hash, 64 hexadecimal characters.
@@ -688,6 +694,7 @@ fn run_journal(
         JournalCommand::Show => return show_journal(journal, contents),
         JournalCommand::Export { out } => return export_journal(journal, out),
         JournalCommand::ExportText { out } => return export_journal_text(journal, contents, out),
+        JournalCommand::Compact => return compact_journal(journal, contents),
         JournalCommand::Tag { original, text } => {
             albumen_format::UserRecord::tag(parse_hash(original)?, non_empty(text, "a tag")?)?
         }
@@ -894,6 +901,49 @@ fn export_journal(journal: &Path, out: &Path) -> Result<ExitCode, albumen_core::
 
 /// Writes the journal's committed state as readable text, without
 /// overwriting, and flushes the file.
+/// Rewrites the journal to hold only the current state. The journal must
+/// be whole: a damaged one, or one ending in an interrupted change, is
+/// refused, because compaction keeps only what was committed and would
+/// drop records without saying so.
+fn compact_journal(
+    journal: &Path,
+    contents: Option<albumen_core::JournalContents>,
+) -> Result<ExitCode, albumen_core::CoreError> {
+    let Some(contents) = contents else {
+        return Err(problem(format!(
+            "there is no journal at {} to compact",
+            journal.display()
+        )));
+    };
+    if let Some(damage) = &contents.damage {
+        return Err(problem(format!(
+            "the journal is damaged ({damage}); compaction is refused. Export what you need with `albumen journal {} export-text <file>` first.",
+            journal.display()
+        )));
+    }
+    if !contents.pending.is_empty() {
+        return Err(problem(format!(
+            "the journal ends in {} interrupted change(s) that were never committed; compaction is refused. Make any change to the journal to repair its tail first.",
+            contents.pending.len()
+        )));
+    }
+    let done = albumen_core::compact_journal(journal)?;
+    if let Some(cause) = &done.reduced_durability {
+        eprintln!(
+            "albumen: WARNING: reduced durability on this volume, {}. The full flush was refused ({cause}) and a plain fsync was used. Changes in this journal may not survive a power loss.",
+            journal.display()
+        );
+    }
+    println!(
+        "journal {}: compacted, {} bytes to {} ({} records). The history of changes is gone; the state is whole. Back this file up: it cannot be rebuilt.",
+        journal.display(),
+        done.before,
+        done.after,
+        done.records
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
 fn export_journal_text(
     journal: &Path,
     contents: Option<albumen_core::JournalContents>,

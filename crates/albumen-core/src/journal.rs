@@ -338,6 +338,119 @@ fn hex_line(hash: &[u8; 32]) -> String {
     hash.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+/// What compacting a journal did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JournalCompacted {
+    /// The journal's path.
+    pub path: std::path::PathBuf,
+    /// Size of the journal before, in bytes.
+    pub before: u64,
+    /// Size of the journal after, in bytes.
+    pub after: u64,
+    /// Records written: one for every item of the state.
+    pub records: usize,
+    /// Why the new journal's commits are less durable than the format
+    /// promises, if the volume refused the full flush, as text. Must be
+    /// shown to the user as a warning.
+    pub reduced_durability: Option<String>,
+}
+
+/// Rewrites a journal so that it holds only the current state: one record
+/// for every album, membership, favorite, tag and caption, and nothing of
+/// the history that led there.
+///
+/// The procedure is the one `spec/SPEC.md` section 13 gives: the new
+/// journal is written beside the old one, every record committed with the
+/// pack's two flushes, the file read back and its state compared with the
+/// original's, and only then renamed over the old journal. At every moment
+/// the journal is either the old file, whole, or the new one, verified. If
+/// anything fails before the rename, the old journal is untouched and the
+/// file this call created is removed.
+///
+/// A journal that is damaged, or that ends in an interrupted change, is
+/// refused: compaction keeps only committed state, so either would drop
+/// records without saying so plainly first. A refused compaction leaves
+/// the journal as it was.
+///
+/// History is what compaction is for losing: a change the user made and
+/// then undid is no longer in the file. The state is complete; the trail
+/// of changes is not. `albumen journal export-text` describes the same
+/// state in text.
+///
+/// # Errors
+///
+/// [`CoreError::NotAJournal`] if the file is not a journal,
+/// [`CoreError::Io`] if it is damaged or interrupted, cannot be read, the
+/// new journal cannot be written or verified, or the rename is refused.
+/// If the parent-directory flush fails after the rename, the error is
+/// returned, but the journal is already the new one and is whole.
+pub fn compact_journal(path: impl AsRef<Path>) -> Result<JournalCompacted, CoreError> {
+    let path = path.as_ref();
+    let contents = read_journal(path)?;
+    if let Some(damage) = &contents.damage {
+        return Err(CoreError::Io(io::Error::other(format!(
+            "the journal is damaged ({damage}); compaction keeps only what was committed before the damage, so it is refused. Export what you need with `albumen journal export-text` first."
+        ))));
+    }
+    if !contents.pending.is_empty() {
+        return Err(CoreError::Io(io::Error::other(format!(
+            "the journal ends in {} interrupted change(s) that were never committed; compaction is refused. Make any change to the journal to repair its tail first.",
+            contents.pending.len()
+        ))));
+    }
+    let state = contents.state.clone();
+    let records = state.to_records();
+    let before = fs_len(path)?;
+    let mut temp_path = path.as_os_str().to_owned();
+    temp_path.push(format!(".compact-{}", std::process::id()));
+
+    let done = (|| {
+        let mut journal = Journal::create(&temp_path)?;
+        let mut reduced = journal.reduced_durability().map(|err| err.to_string());
+        for record in &records {
+            journal.apply(record)?;
+            if reduced.is_none() {
+                reduced = journal.reduced_durability().map(|err| err.to_string());
+            }
+        }
+        // The new journal is dropped before anything is renamed over the
+        // old one, which some platforms refuse while it is open.
+        drop(journal);
+        // Prove the replacement before the old journal is let go of.
+        let written = read_journal(&temp_path)?;
+        if written.state != state {
+            return Err(CoreError::Io(io::Error::other(
+                "the new journal does not hold the state it was written from; it was removed, and the journal was not touched",
+            )));
+        }
+        std::fs::rename(&temp_path, path)?;
+        Ok(reduced)
+    })();
+    if done.is_err() {
+        // Only a file this call created is removed: it is this call's
+        // temp, named with this process's ID and made with create_new.
+        let _ = std::fs::remove_file(&temp_path);
+        return Err(done.expect_err("checked above"));
+    }
+    let reduced = done.expect("checked above");
+    // The rename happened; this flush makes it durable. Best-effort on
+    // some volumes: if it fails, the journal is already the new one.
+    crate::sync::sync_parent_dir(path)?;
+    let after = fs_len(path)?;
+    Ok(JournalCompacted {
+        path: path.to_path_buf(),
+        before,
+        after,
+        records: records.len(),
+        reduced_durability: reduced,
+    })
+}
+
+/// A file's length.
+fn fs_len(path: &Path) -> Result<u64, CoreError> {
+    Ok(std::fs::metadata(path)?.len())
+}
+
 /// Escapes a backslash, a newline, a carriage return and a tab, so that one
 /// item of the export is one line.
 fn escape_text(text: &str) -> String {
@@ -591,5 +704,178 @@ mod export_tests {
         );
         // Whatever the escaping hid, the raw text is never in the file.
         assert!(!text.contains("line one\nline two"));
+    }
+}
+
+#[cfg(test)]
+mod compact_tests {
+    use super::*;
+    use albumen_format::FRAME_HEADER_SIZE;
+
+    /// A fresh folder under the system temp dir, removed when dropped.
+    struct TempDir(std::path::PathBuf);
+
+    impl TempDir {
+        fn new(tag: &str) -> Self {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock after the epoch")
+                .as_nanos();
+            let path = std::env::temp_dir()
+                .join("albumen-journal-unit-tests")
+                .join(format!("{}-{}-{nanos}", std::process::id(), tag));
+            std::fs::create_dir_all(&path).expect("create temp dir");
+            Self(path)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// A journal with some history: nine changes, three of them undone.
+    fn journal_with_history(path: &Path) -> UserState {
+        let mut journal = Journal::create(path).expect("create");
+        let apply = |journal: &mut Journal, record: Result<UserRecord, _>| {
+            journal
+                .apply(&record.expect("a writable record"))
+                .expect("apply");
+        };
+        apply(&mut journal, Ok(UserRecord::favorite([1; 32], true)));
+        apply(&mut journal, UserRecord::tag([1; 32], "Paris"));
+        apply(&mut journal, UserRecord::tag([1; 32], "paris"));
+        apply(&mut journal, UserRecord::album(1, "Trip"));
+        apply(&mut journal, UserRecord::album_member(1, [1; 32], true));
+        apply(&mut journal, UserRecord::caption([1; 32], "sunset"));
+        apply(&mut journal, Ok(UserRecord::favorite([2; 32], true)));
+        apply(&mut journal, Ok(UserRecord::favorite([2; 32], false)));
+        apply(&mut journal, UserRecord::untag([1; 32], "paris"));
+        drop(journal);
+        read_journal(path).expect("read").state
+    }
+
+    #[test]
+    fn a_compacted_journal_holds_the_state_and_nothing_else() {
+        let dir = TempDir::new("compact-state");
+        let path = dir.0.join("journal.mva");
+        let state_before = journal_with_history(&path);
+        let size_before = std::fs::metadata(&path).expect("metadata").len();
+        assert_eq!(read_journal(&path).expect("read").commits, 9);
+
+        let done = compact_journal(&path).expect("compact");
+
+        // One record per item of state, one commit each; the trail of
+        // undone changes is gone, so the file is smaller.
+        assert_eq!(done.records, state_before.to_records().len());
+        assert_eq!(done.before, size_before);
+        assert!(
+            done.after < done.before,
+            "{} to {}",
+            done.before,
+            done.after
+        );
+        assert_eq!(done.path, path);
+        assert_eq!(done.reduced_durability, None);
+
+        let after = read_journal(&path).expect("read");
+        assert_eq!(after.state, state_before);
+        assert_eq!(after.commits, done.records as u64);
+        assert!(after.damage.is_none());
+        assert!(after.pending.is_empty());
+        // The undone trail cannot be read back out of the records.
+        assert_eq!(after.records.len(), done.records);
+
+        // The next album continues the IDs the state holds.
+        assert_eq!(after.state.next_album_id(), 2);
+        let mut journal = Journal::open(&path).expect("open");
+        journal
+            .apply(&UserRecord::album(2, "Later").expect("album"))
+            .expect("apply");
+        drop(journal);
+        let state = read_journal(&path).expect("read").state;
+        assert_eq!(state.albums.get(&1).map(String::as_str), Some("Trip"));
+        assert_eq!(state.albums.get(&2).map(String::as_str), Some("Later"));
+    }
+
+    #[test]
+    fn compacting_twice_leaves_the_same_state() {
+        let dir = TempDir::new("compact-twice");
+        let path = dir.0.join("journal.mva");
+        let state = journal_with_history(&path);
+        compact_journal(&path).expect("compact");
+        let state_after_one = read_journal(&path).expect("read").state;
+        assert_eq!(state_after_one, state);
+
+        let done = compact_journal(&path).expect("compact again");
+        assert_eq!(done.records, state.to_records().len());
+        assert_eq!(read_journal(&path).expect("read").state, state);
+    }
+
+    #[test]
+    fn a_damaged_journal_is_refused_and_left_whole() {
+        let dir = TempDir::new("compact-damaged");
+        let path = dir.0.join("journal.mva");
+        journal_with_history(&path);
+        let mut bytes = std::fs::read(&path).expect("read");
+        // One bit inside the first record's frame, well past the header.
+        let inside = 32 + FRAME_HEADER_SIZE + 4;
+        bytes[inside] ^= 0x01;
+        std::fs::write(&path, &bytes).expect("write");
+        let damaged = read_journal(&path).expect("read");
+        assert!(damaged.damage.is_some(), "the test built real damage");
+
+        let err = compact_journal(&path).expect_err("refused");
+        assert!(err.to_string().contains("damaged"), "{err}");
+        assert!(
+            err.to_string().contains("export-text"),
+            "the error says what to do first: {err}"
+        );
+        assert_eq!(
+            std::fs::read(&path).expect("read"),
+            bytes,
+            "the journal was not touched"
+        );
+    }
+
+    #[test]
+    fn an_interrupted_change_refuses_compaction() {
+        let dir = TempDir::new("compact-interrupted");
+        let path = dir.0.join("journal.mva");
+        journal_with_history(&path);
+        let committed = std::fs::read(&path).expect("read");
+        // A record frame with no commit record after it, at the offset
+        // the frame's own header must claim.
+        let frame = albumen_frame(
+            committed.len() as u64,
+            &UserRecord::caption([7; 32], "never committed")
+                .expect("caption")
+                .encode()
+                .expect("encode"),
+        );
+        let mut bytes = committed.clone();
+        bytes.extend_from_slice(&frame);
+        std::fs::write(&path, &bytes).expect("write");
+        assert!(!read_journal(&path).expect("read").pending.is_empty());
+
+        let err = compact_journal(&path).expect_err("refused");
+        assert!(err.to_string().contains("interrupted"), "{err}");
+        assert_eq!(
+            std::fs::read(&path).expect("read"),
+            bytes,
+            "the journal was not touched"
+        );
+    }
+
+    /// A user-data frame at `offset`, as a change that was interrupted
+    /// between its two flushes leaves behind.
+    fn albumen_frame(offset: u64, payload: &[u8]) -> Vec<u8> {
+        albumen_format::encode_frame(
+            albumen_format::ItemType::UserData.to_u8(),
+            0,
+            offset,
+            payload,
+        )
     }
 }
