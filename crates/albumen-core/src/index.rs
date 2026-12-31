@@ -12,7 +12,7 @@
 //! length means there is nothing new; any other length, or a missing file,
 //! makes the pack stale until the next rebuild.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
@@ -22,8 +22,10 @@ use rusqlite::{params, Connection, ErrorCode, OptionalExtension};
 
 use crate::{CoreError, Item, PackReader};
 
-/// The schema version this code writes and reads.
-pub const SCHEMA_VERSION: i64 = 1;
+/// The schema version this code writes and reads. Version 2 added the
+/// `photos` table (ADR 0007); `rebuild` makes an older index empty, which
+/// loses only cached rows.
+pub const SCHEMA_VERSION: i64 = 2;
 
 /// The schema, as `SPEC.md` section 14 gives it.
 const SCHEMA: &str = "
@@ -48,6 +50,15 @@ CREATE TABLE entries (
 );
 CREATE INDEX entries_hash ON entries(hash);
 CREATE INDEX entries_pack ON entries(pack_id);
+CREATE TABLE photos (
+    hash          BLOB PRIMARY KEY,
+    width         INTEGER,
+    height        INTEGER,
+    orientation   INTEGER,
+    taken_at      TEXT,
+    camera_make   TEXT,
+    camera_model  TEXT
+);
 ";
 
 /// Errors of the index. None of them touches a pack or a journal.
@@ -193,6 +204,7 @@ impl Index {
         tx.execute_batch(
             "DROP TABLE IF EXISTS entries;
              DROP TABLE IF EXISTS packs;
+             DROP TABLE IF EXISTS photos;
              DROP TABLE IF EXISTS meta;",
         )?;
         tx.execute_batch(SCHEMA)?;
@@ -367,6 +379,98 @@ impl Index {
             name_encoding: u8::try_from(name_encoding).map_err(|_| IndexError::TooLarge)?,
             copies: usize::try_from(copies).unwrap_or(1),
         }))
+    }
+
+    /// The hashes that have a row in the `photos` table, as a set for
+    /// skipping what is already extracted.
+    ///
+    /// # Errors
+    ///
+    /// [`IndexError::Sqlite`], or [`IndexError::TooLarge`] for a row
+    /// whose hash is not 32 bytes, which no writer of this version makes.
+    pub fn photo_hashes(&self) -> Result<HashSet<[u8; 32]>, IndexError> {
+        let mut stmt = self.conn.prepare("SELECT hash FROM photos")?;
+        let rows = stmt.query_map([], |row| row.get::<_, Vec<u8>>(0))?;
+        rows.map(|row| {
+            let hash = row?;
+            let bytes: [u8; 32] = hash.try_into().map_err(|_| IndexError::TooLarge)?;
+            Ok(bytes)
+        })
+        .collect()
+    }
+
+    /// The metadata the index holds for a hash, or `None` if there is no
+    /// row for it yet.
+    ///
+    /// # Errors
+    ///
+    /// [`IndexError::Sqlite`].
+    pub fn photo(
+        &self,
+        hash: &[u8; 32],
+    ) -> Result<Option<crate::metadata::PhotoMetadata>, IndexError> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT width, height, orientation, taken_at, camera_make, camera_model
+                 FROM photos WHERE hash = ?1",
+                [hash],
+                |row| {
+                    Ok((
+                        row.get::<_, Option<i64>>(0)?,
+                        row.get::<_, Option<i64>>(1)?,
+                        row.get::<_, Option<i64>>(2)?,
+                        row.get::<_, Option<String>>(3)?,
+                        row.get::<_, Option<String>>(4)?,
+                        row.get::<_, Option<String>>(5)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((width, height, orientation, taken_at, camera_make, camera_model)) = row else {
+            return Ok(None);
+        };
+        Ok(Some(crate::metadata::PhotoMetadata {
+            width: width.map(|v| v as u32),
+            height: height.map(|v| v as u32),
+            orientation: orientation.map(|v| v as u16),
+            taken_at,
+            camera_make,
+            camera_model,
+        }))
+    }
+
+    /// Writes one hash's metadata, replacing whatever row it had.
+    ///
+    /// # Errors
+    ///
+    /// [`IndexError::Sqlite`].
+    pub fn upsert_photo(
+        &self,
+        hash: &[u8; 32],
+        metadata: &crate::metadata::PhotoMetadata,
+    ) -> Result<(), IndexError> {
+        self.conn.execute(
+            "INSERT INTO photos (hash, width, height, orientation, taken_at, camera_make, camera_model)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(hash) DO UPDATE SET
+                width = excluded.width,
+                height = excluded.height,
+                orientation = excluded.orientation,
+                taken_at = excluded.taken_at,
+                camera_make = excluded.camera_make,
+                camera_model = excluded.camera_model",
+            params![
+                hash,
+                metadata.width.map(i64::from),
+                metadata.height.map(i64::from),
+                metadata.orientation.map(i64::from),
+                metadata.taken_at,
+                metadata.camera_make,
+                metadata.camera_model
+            ],
+        )?;
+        Ok(())
     }
 }
 

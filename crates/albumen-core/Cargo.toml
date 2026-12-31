@@ -13,6 +13,7 @@ publish = false
 albumen-codecs.workspace = true
 albumen-format.workspace = true
 blake3.workspace = true
+kamadak-exif.workspace = true
 image-webp.workspace = true
 image.workspace = true
 rusqlite.workspace = true

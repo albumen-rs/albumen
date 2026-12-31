@@ -657,7 +657,9 @@ pub fn rebuild(
 }
 
 /// An entry's original, only if it decodes to its recorded hash and size.
-fn restored<R: Read + Seek>(
+/// Shared with the photo-metadata extractor, which trusts nothing it was
+/// not proved.
+pub(crate) fn restored<R: Read + Seek>(
     reader: &mut PackReader<R>,
     entry: &albumen_format::Entry,
 ) -> Result<Option<Vec<u8>>, CoreError> {
