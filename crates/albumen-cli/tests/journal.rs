@@ -450,3 +450,83 @@ fn the_first_change_makes_the_library_folder_and_says_so() {
     assert_eq!(code(&output), 0);
     assert!(!stdout(&output).contains("made the library folder"));
 }
+
+#[test]
+fn export_text_writes_the_state_and_never_overwrites() {
+    let dir = TempDir::new("export-text");
+
+    // Nothing to export yet: the same refusal a copy gives.
+    let output = journal(&dir, &["export-text", "state.txt"]);
+    assert_eq!(code(&output), 1);
+    assert!(
+        stderr(&output).contains("no journal"),
+        "{}",
+        stderr(&output)
+    );
+    assert!(!dir.join("state.txt").exists());
+
+    ok(&journal(&dir, &["tag", A, "Paris"]), "tag");
+    ok(&journal(&dir, &["tag", A, "paris"]), "second tag");
+    ok(&journal(&dir, &["favorite", B]), "favorite");
+    ok(
+        &journal(&dir, &["caption", A, "the whole family"]),
+        "caption",
+    );
+    ok(&journal(&dir, &["album", "Trip 2019"]), "album");
+    ok(&journal(&dir, &["album-add", "1", A]), "member");
+    ok(&journal(&dir, &["album-add", "1", B]), "member");
+
+    let out = dir.join("state.txt");
+    let output = journal(&dir, &["export-text", out.to_str().expect("path")]);
+    ok(&output, "export-text");
+    let note = stdout(&output);
+    assert!(note.contains("state written to"), "{note}");
+    let text = std::fs::read_to_string(&out).expect("read the export");
+    assert!(
+        text.starts_with("Albumen journal, readable export"),
+        "{text}"
+    );
+    assert!(
+        text.contains(
+            "state: 1 albums, 1 favorites, 1 originals tagged, 1 captions; 7 committed changes"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!("  1: Trip 2019\n    {A}\n    {B}\n")),
+        "{text}"
+    );
+    assert!(text.contains(&format!("favorites\n  {B}\n")), "{text}");
+    assert!(
+        text.contains(&format!("tags\n  {A}: Paris, paris\n")),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!("captions\n  {A}: the whole family\n")),
+        "{text}"
+    );
+
+    // A second export to the same file is refused, and the file is whole.
+    let output = journal(&dir, &["export-text", out.to_str().expect("path")]);
+    assert_eq!(code(&output), 1, "{}", stderr(&output));
+    let again = std::fs::read_to_string(&out).expect("read the export");
+    assert_eq!(again, text);
+}
+
+#[test]
+fn export_text_of_an_empty_journal_says_so() {
+    let dir = TempDir::new("export-text-empty");
+    ok(&journal(&dir, &["favorite", A]), "the first change");
+
+    // A journal whose only change was undone: an empty state, described.
+    ok(&journal(&dir, &["unfavorite", A]), "the undo");
+    let out = dir.join("empty.txt");
+    let output = journal(&dir, &["export-text", out.to_str().expect("path")]);
+    ok(&output, "export-text of an empty state");
+    let text = std::fs::read_to_string(&out).expect("read the export");
+    assert!(
+        text.contains("state: 0 albums, 0 favorites, 0 originals tagged, 0 captions"),
+        "{text}"
+    );
+    assert!(!text.contains("favorites\n"), "{text}");
+}

@@ -269,6 +269,91 @@ pub fn copy_journal(from: impl AsRef<Path>, to: impl AsRef<Path>) -> Result<u64,
     Ok(copied)
 }
 
+/// The journal's committed state as a human-readable text file, so that the
+/// user's work can be read without Albumen.
+///
+/// Every kind of state is here: albums with their members, favorites, tags,
+/// captions. Everything sorts by hash or album ID, so one state always
+/// renders as the same text. Only committed records are described; records
+/// of an interrupted change are not, so check [`JournalContents::damage`]
+/// and [`JournalContents::pending`] before trusting the export as complete.
+///
+/// Backslashes, newlines and tabs in text are escaped, so one item is one
+/// line and the file is stable however the text was typed.
+#[must_use]
+pub fn export_text(contents: &JournalContents) -> String {
+    let state = &contents.state;
+    let mut out = String::new();
+    out.push_str("Albumen journal, readable export\n");
+    out.push_str(&format!(
+        "state: {} albums, {} favorites, {} originals tagged, {} captions; {} committed changes\n",
+        state.albums.len(),
+        state.favorites.len(),
+        state.tags.len(),
+        state.captions.len(),
+        contents.commits
+    ));
+    out.push_str(
+        "The journal holds the user's own work and cannot be rebuilt. \
+         Back the journal up; this file only describes it.\n\
+         Backslashes, newlines and tabs are escaped.\n",
+    );
+    if !state.albums.is_empty() {
+        out.push_str("albums\n");
+        for (id, name) in &state.albums {
+            out.push_str(&format!("  {}: {}\n", id, escape_text(name)));
+            for original in state.members.get(id).into_iter().flatten() {
+                out.push_str(&format!("    {}\n", hex_line(original)));
+            }
+        }
+    }
+    if !state.favorites.is_empty() {
+        out.push_str("favorites\n");
+        for original in &state.favorites {
+            out.push_str(&format!("  {}\n", hex_line(original)));
+        }
+    }
+    if !state.tags.is_empty() {
+        out.push_str("tags\n");
+        for (original, tags) in &state.tags {
+            let names: Vec<String> = tags.iter().map(|tag| escape_text(tag)).collect();
+            out.push_str(&format!("  {}: {}\n", hex_line(original), names.join(", ")));
+        }
+    }
+    if !state.captions.is_empty() {
+        out.push_str("captions\n");
+        for (original, text) in &state.captions {
+            out.push_str(&format!(
+                "  {}: {}\n",
+                hex_line(original),
+                escape_text(text)
+            ));
+        }
+    }
+    out
+}
+
+/// A hash as 64 lowercase hexadecimal characters.
+fn hex_line(hash: &[u8; 32]) -> String {
+    hash.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// Escapes a backslash, a newline, a carriage return and a tab, so that one
+/// item of the export is one line.
+fn escape_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for character in text.chars() {
+        match character {
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            _ => out.push(character),
+        }
+    }
+    out
+}
+
 /// What a journal holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JournalContents {
@@ -404,5 +489,107 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+}
+
+#[cfg(test)]
+mod export_tests {
+    use super::*;
+
+    fn hash(byte: u8) -> [u8; 32] {
+        [byte; 32]
+    }
+
+    fn contents(state: &UserState, commits: u64) -> JournalContents {
+        JournalContents {
+            records: state.to_records(),
+            commits,
+            pending: Vec::new(),
+            damage: None,
+            state: state.clone(),
+        }
+    }
+
+    #[test]
+    fn the_text_holds_every_kind_of_state_in_a_stable_order() {
+        let mut state = UserState::default();
+        state.apply(&UserRecord::album(1, "Trip 2019").expect("album"));
+        state.apply(&UserRecord::album(2, "Family").expect("album"));
+        state.apply(&UserRecord::album_member(1, hash(0x01), true).expect("member"));
+        state.apply(&UserRecord::album_member(1, hash(0x02), true).expect("member"));
+        state.apply(&UserRecord::favorite(hash(0x03), true));
+        state.apply(&UserRecord::tag(hash(0x01), "Paris").expect("tag"));
+        state.apply(&UserRecord::tag(hash(0x01), "paris").expect("tag"));
+        state.apply(&UserRecord::caption(hash(0x02), "sunset over the bay").expect("caption"));
+        let text = export_text(&contents(&state, 8));
+
+        assert!(
+            text.starts_with("Albumen journal, readable export\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("state: 2 albums, 1 favorites, 1 originals tagged, 1 captions; 8 committed changes\n"),
+            "{text}"
+        );
+        // Albums first, by ID, with their members beneath.
+        let albums = text.split("albums\n").nth(1).expect("albums section");
+        let expected_albums = format!(
+            "  1: Trip 2019\n    {}\n    {}\n  2: Family\n",
+            hex_line(&hash(0x01)),
+            hex_line(&hash(0x02))
+        );
+        assert!(albums.starts_with(&expected_albums), "{text}");
+        assert!(text.contains(&format!("favorites\n  {}\n", hex_line(&hash(0x03)))));
+        assert!(
+            text.contains(&format!(
+                "tags\n  {}: Paris, paris\n",
+                hex_line(&hash(0x01))
+            )),
+            "{text}"
+        );
+        assert!(text.contains(&format!(
+            "captions\n  {}: sunset over the bay\n",
+            hex_line(&hash(0x02))
+        )));
+        // Rendered twice, byte for byte the same.
+        assert_eq!(export_text(&contents(&state, 8)), text);
+    }
+
+    #[test]
+    fn an_empty_state_renders_only_the_summary() {
+        let text = export_text(&contents(&UserState::default(), 0));
+        assert_eq!(
+            text,
+            "Albumen journal, readable export\n\
+             state: 0 albums, 0 favorites, 0 originals tagged, 0 captions; 0 committed changes\n\
+             The journal holds the user's own work and cannot be rebuilt. Back the journal up; this file only describes it.\n\
+             Backslashes, newlines and tabs are escaped.\n"
+        );
+    }
+
+    #[test]
+    fn text_with_newlines_tabs_and_backslashes_is_escaped_one_item_per_line() {
+        let mut state = UserState::default();
+        state
+            .apply(&UserRecord::tag(hash(0x01), "line one\nline two\ttabbed\\slash").expect("tag"));
+        state.apply(&UserRecord::album(1, "a\nb").expect("album"));
+        let text = export_text(&contents(&state, 2));
+
+        assert!(
+            text.contains(&format!(
+                "tags\n  {}: line one\\nline two\\ttabbed\\\\slash\n",
+                hex_line(&hash(0x01))
+            )),
+            "{text}"
+        );
+        // The album line stays one line although the name held a newline.
+        let albums = text.split("albums\n").nth(1).expect("albums section");
+        assert_eq!(
+            albums.lines().next().expect("album line"),
+            "  1: a\\nb",
+            "{text}"
+        );
+        // Whatever the escaping hid, the raw text is never in the file.
+        assert!(!text.contains("line one\nline two"));
     }
 }

@@ -168,6 +168,14 @@ enum JournalCommand {
         /// Where to write the copy.
         out: PathBuf,
     },
+    /// Write the journal's committed state as a readable text file, so
+    /// that your work can be read without Albumen. Never overwrites one.
+    /// An export of a damaged journal describes only what was committed
+    /// before the damage, and says so.
+    ExportText {
+        /// Where to write the text.
+        out: PathBuf,
+    },
     /// Tag an original, named by its BLAKE3 hash.
     Tag {
         /// The original's BLAKE3 hash, 64 hexadecimal characters.
@@ -679,6 +687,7 @@ fn run_journal(
     let record = match command {
         JournalCommand::Show => return show_journal(journal, contents),
         JournalCommand::Export { out } => return export_journal(journal, out),
+        JournalCommand::ExportText { out } => return export_journal_text(journal, contents, out),
         JournalCommand::Tag { original, text } => {
             albumen_format::UserRecord::tag(parse_hash(original)?, non_empty(text, "a tag")?)?
         }
@@ -881,6 +890,64 @@ fn export_journal(journal: &Path, out: &Path) -> Result<ExitCode, albumen_core::
     );
     println!("The copy holds your own work. Keep it somewhere safe.");
     Ok(ExitCode::SUCCESS)
+}
+
+/// Writes the journal's committed state as readable text, without
+/// overwriting, and flushes the file.
+fn export_journal_text(
+    journal: &Path,
+    contents: Option<albumen_core::JournalContents>,
+    out: &Path,
+) -> Result<ExitCode, albumen_core::CoreError> {
+    let Some(contents) = contents else {
+        return Err(problem(format!(
+            "there is no journal at {} to export",
+            journal.display()
+        )));
+    };
+    let text = albumen_core::export_text(&contents);
+    // The user names an exact file, as for a copy of the journal: its
+    // folder must exist, and none is made here.
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(out)?;
+    file.write_all(text.as_bytes())?;
+    // No fallback to a plain flush here, as for a copy of the journal.
+    file.sync_all()?;
+    albumen_core::sync::sync_parent_dir(out)?;
+    println!(
+        "journal {}: state written to {} ({} bytes)",
+        journal.display(),
+        out.display(),
+        text.len()
+    );
+    println!(
+        "This file describes your work; the journal itself holds it. Keep the journal backed up."
+    );
+    // Warnings first, then the result, as everywhere in this tool. A
+    // damaged journal exports only what was committed before the damage;
+    // that must be visible, not silent.
+    if let Some(damage) = &contents.damage {
+        eprintln!("albumen: the journal is damaged: {damage}");
+        eprintln!(
+            "albumen: the export describes only the {} changes committed before it.",
+            contents.commits
+        );
+    }
+    if !contents.pending.is_empty() {
+        eprintln!(
+            "albumen: {} change(s) were read but not committed, so the export does not describe them.",
+            contents.pending.len()
+        );
+    }
+    Ok(
+        if contents.damage.is_none() && contents.pending.is_empty() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        },
+    )
 }
 
 fn run_pack(
