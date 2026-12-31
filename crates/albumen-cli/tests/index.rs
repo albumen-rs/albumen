@@ -682,3 +682,164 @@ fn list_and_find_without_an_index_fail_and_make_nothing() {
         stderr(&output)
     );
 }
+
+/// A JPEG whose EXIF says orientation 6, made by "Albumen Cameras AC-1",
+/// taken 2024-07-01 12:34:56, 640x480.
+const CAMERA: &[u8] = include_bytes!("../../albumen-core/tests/fixtures/exif-camera.jpg");
+
+#[test]
+fn photos_fills_the_metadata_and_find_says_it() {
+    let (dir, pack) = packed("index-photos", "photos", 1);
+    // The camera fixture is packed as a second input, so the pack holds
+    // a Lepton-compressed JPEG with EXIF.
+    let camera = dir.join("camera.jpg");
+    fs::write(&camera, CAMERA).expect("write camera");
+    assert_eq!(
+        code(&albumen(&[
+            std::ffi::OsStr::new("pack"),
+            pack.as_os_str(),
+            camera.as_os_str(),
+        ])),
+        0
+    );
+    assert_eq!(
+        code(&run(
+            &dir,
+            &[
+                "index",
+                "{dir}/library/index.sqlite",
+                "rebuild",
+                "{dir}/photos.mva"
+            ]
+        )),
+        0
+    );
+
+    let output = run(
+        &dir,
+        &[
+            "index",
+            "{dir}/library/index.sqlite",
+            "photos",
+            "{dir}/photos.mva",
+        ],
+    );
+    assert_eq!(code(&output), 0, "{}{}", stdout(&output), stderr(&output));
+    let out = stdout(&output);
+    assert!(out.contains("2 extracted, 0 already there"), "{out}");
+    assert!(out.contains("metadata for 2 originals"), "{out}");
+
+    // `find` says what the original is, and what its camera wrote.
+    let hash = hex(blake3::hash(CAMERA).as_bytes());
+    let output = run(
+        &dir,
+        &["index", "{dir}/library/index.sqlite", "find", &hash],
+    );
+    assert_eq!(code(&output), 0, "{}{}", stdout(&output), stderr(&output));
+    let out = stdout(&output);
+    assert!(
+        out.contains("640x480") && out.contains("orientation 6"),
+        "{out}"
+    );
+    assert!(out.contains("taken 2024-07-01 12:34:56"), "{out}");
+    assert!(out.contains("Albumen Cameras AC-1"), "{out}");
+    assert!(out.contains("no GPS is recorded"), "{out}");
+
+    // A second run skips; --again reads again.
+    let output = run(
+        &dir,
+        &[
+            "index",
+            "{dir}/library/index.sqlite",
+            "photos",
+            "{dir}/photos.mva",
+        ],
+    );
+    assert_eq!(code(&output), 0, "{}{}", stdout(&output), stderr(&output));
+    assert!(
+        stdout(&output).contains("0 extracted, 2 already there"),
+        "{}",
+        stdout(&output)
+    );
+    let output = run(
+        &dir,
+        &[
+            "index",
+            "{dir}/library/index.sqlite",
+            "photos",
+            "--again",
+            "{dir}/photos.mva",
+        ],
+    );
+    assert_eq!(code(&output), 0, "{}{}", stdout(&output), stderr(&output));
+    assert!(
+        stdout(&output).contains("2 extracted, 0 already there"),
+        "{}",
+        stdout(&output)
+    );
+}
+
+#[test]
+fn an_entry_that_is_no_image_is_listed_and_the_run_still_succeeds() {
+    let (dir, pack) = packed("index-photos-not-image", "photos", 1);
+    let notes = dir.join("notes.txt");
+    fs::write(&notes, b"not an image").expect("write notes");
+    assert_eq!(
+        code(&albumen(&[
+            std::ffi::OsStr::new("pack"),
+            pack.as_os_str(),
+            notes.as_os_str(),
+        ])),
+        0
+    );
+    assert_eq!(
+        code(&run(
+            &dir,
+            &[
+                "index",
+                "{dir}/library/index.sqlite",
+                "rebuild",
+                "{dir}/photos.mva"
+            ]
+        )),
+        0
+    );
+
+    let output = run(
+        &dir,
+        &[
+            "index",
+            "{dir}/library/index.sqlite",
+            "photos",
+            "{dir}/photos.mva",
+        ],
+    );
+
+    assert_eq!(code(&output), 0, "{}{}", stdout(&output), stderr(&output));
+    let err = stderr(&output);
+    assert!(
+        err.contains("no metadata, not an image this tool reads: notes.txt"),
+        "{err}"
+    );
+}
+
+#[test]
+fn photos_without_an_index_says_rebuild_first() {
+    let (dir, _) = packed("index-photos-none", "photos", 1);
+
+    let output = run(
+        &dir,
+        &[
+            "index",
+            "{dir}/library/index.sqlite",
+            "photos",
+            "{dir}/photos.mva",
+        ],
+    );
+
+    assert_eq!(code(&output), 1);
+    let err = stderr(&output);
+    assert!(err.contains("there is no index at"), "{err}");
+    assert!(err.contains("rebuild"), "{err}");
+    assert!(!dir.join("library").exists(), "photos makes nothing");
+}
