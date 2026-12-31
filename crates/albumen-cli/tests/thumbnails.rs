@@ -137,7 +137,7 @@ fn build_makes_what_is_missing_and_lists_what_is_not_an_image() {
         stdout(&output)
     );
     assert!(
-        stderr(&output).contains("not a JPEG, PNG, GIF or WebP image: notes.txt"),
+        stderr(&output).contains("not a JPEG, PNG, GIF, WebP, BMP or TIFF image: notes.txt"),
         "{}",
         stderr(&output)
     );

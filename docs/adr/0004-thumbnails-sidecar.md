@@ -75,8 +75,8 @@ Three rules keep it simple:
 
 ## What the implementation chose
 
-- **Decoders and encoder.** The `image` crate (0.25) decodes JPEG, PNG, GIF
-  and WebP, and `image-webp` (0.2), which `image` already depends on,
+- **Decoders and encoder.** The `image` crate (0.25) decodes JPEG, PNG, GIF,
+  WebP, BMP and TIFF, and `image-webp` (0.2), which `image` already depends on,
   encodes lossy WebP. Both are pure Rust and MIT OR Apache-2.0, so the
   workspace keeps `#![forbid(unsafe_code)]` and no C library. The `webp`
   crate was not taken: it vendors a libwebp from 2020.
@@ -89,8 +89,10 @@ Three rules keep it simple:
   thumbnail made from damaged bytes would otherwise be cached under a good
   original's key for as long as the file lives.
 - **What is not an image is skipped, not a failure.** A pack may hold
-  anything. HEIC and HEIF get no thumbnail yet: there is no decoder for them
-  that meets the licence and `unsafe` rules above.
+  anything. HEIC and HEIF get no thumbnail yet: the only decoders are a C
+  library under LGPL (`libheif`) and a pure-Rust crate under AGPL or a
+  commercial licence (`heic`), and the workspace allows neither as it
+  stands.
 - **A run that appends nothing still makes the file whole**, so a torn tail
   does not outlive the `build` that looked at it.
 - **`build --again` compacts.** It has superseded every record the file
