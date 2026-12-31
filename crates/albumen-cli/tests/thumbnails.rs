@@ -167,7 +167,8 @@ fn build_makes_what_is_missing_and_lists_what_is_not_an_image() {
         "{}",
         stdout(&output)
     );
-    assert!(stdout(&output).contains("4 records, some superseded"));
+    // `--again` compacted, so no record is superseded.
+    assert!(!stdout(&output).contains("superseded"));
 }
 
 #[test]
@@ -249,6 +250,50 @@ fn extract_writes_a_webp_once_and_refuses_to_overwrite() {
     );
     assert_eq!(code(&output), 1);
     assert!(stderr(&output).contains("no thumbnail for"));
+}
+
+#[test]
+fn build_again_compacts_so_the_file_does_not_grow() {
+    let (dir, _, _) = packed("thumbs-again-compacts");
+    run(&dir, &["thumbnails", "{dir}/photos.mva", "build"]);
+    let first = fs::metadata(dir.sidecar()).expect("sidecar").len();
+
+    let output = run(
+        &dir,
+        &["thumbnails", "{dir}/photos.mva", "build", "--again"],
+    );
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert!(
+        stdout(&output).contains("compacted: "),
+        "{}",
+        stdout(&output)
+    );
+    assert!(
+        stdout(&output).contains("(2 thumbnails)"),
+        "{}",
+        stdout(&output)
+    );
+    let after = fs::metadata(dir.sidecar()).expect("sidecar").len();
+    assert_eq!(after, first, "the same thumbnails, once each");
+
+    // What it holds is unchanged, and nothing is superseded any more.
+    let output = run(&dir, &["thumbnails", "{dir}/photos.mva", "status"]);
+    assert!(stdout(&output).contains("2 of the pack's 3 committed originals have one"));
+    assert!(
+        !stdout(&output).contains("superseded"),
+        "{}",
+        stdout(&output)
+    );
+    let output = run(&dir, &["verify", "{dir}/photos.mva"]);
+    assert_eq!(code(&output), 0);
+    // Only the sidecar is there beside the pack: no file left over.
+    let left: Vec<String> = fs::read_dir(&dir.0)
+        .expect("dir")
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.ends_with(".thumbs"))
+        .collect();
+    assert_eq!(left, ["photos.mva.thumbs"]);
 }
 
 #[test]

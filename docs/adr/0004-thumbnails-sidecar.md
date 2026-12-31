@@ -95,6 +95,10 @@ Three rules keep it simple:
   stands.
 - **A run that appends nothing still makes the file whole**, so a torn tail
   does not outlive the `build` that looked at it.
+- **`build --again` compacts.** It has superseded every record the file
+  held, so when it ends the sidecar is rewritten with only the last record
+  for each key: a new file, flushed, then renamed over the old one. An
+  ordinary `build` rarely supersedes anything and does not.
 
 ## Still open
 
@@ -102,4 +106,4 @@ Three rules keep it simple:
    every pack? Per-pack keeps the "copy the pair" rule simple; one file
    avoids duplicates across packs and grows without bound.
 2. Should the sidecar be compacted when its orphaned records pass some
-   share of its size?
+   share of its size? `build --again` compacts; nothing else does yet.

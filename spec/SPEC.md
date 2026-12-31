@@ -652,6 +652,10 @@ input. Several records may share a key: the last valid one is used.
   nothing in the file is irreplaceable.
 - The writer **should** append a key only once, by keeping in memory the keys
   the file holds. It is an optimisation, not a rule readers may rely on.
+- A writer **may** replace the file with one holding only the last valid
+  record for each key. It **must** write and flush the new file before it
+  replaces the old one, so that the sidecar is never missing or partly
+  written.
 - A writer **may** flush. Nothing requires it.
 - The writer **must not** touch the pack.
 

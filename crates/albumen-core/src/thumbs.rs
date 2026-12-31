@@ -13,7 +13,7 @@
 //! lives.
 
 use std::collections::HashMap;
-use std::fs::{File, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
@@ -131,6 +131,77 @@ impl ThumbStore<File> {
         };
         Ok(Some(Self::new(file, false)?))
     }
+
+    /// Rewrites a sidecar so that it holds one record for each key: the
+    /// last valid one. Superseded records and a torn tail are gone.
+    ///
+    /// The new file is written beside the old one and flushed before it
+    /// is renamed over it, so at every moment the sidecar is either the
+    /// old file, whole and readable, or the new one. If anything fails,
+    /// the old file is left as it was and the new one, which this function
+    /// created, is removed.
+    ///
+    /// # Errors
+    ///
+    /// If the sidecar cannot be read, the new file cannot be created or
+    /// written, or the rename is refused. Nothing irreplaceable is at
+    /// stake either way.
+    pub fn compact(path: &Path) -> Result<Compact, CoreError> {
+        let mut store = Self::open(path)?;
+        let before = store.file_len();
+        let kept = store.len();
+        let mut temp_path = path.as_os_str().to_owned();
+        temp_path.push(format!(".compact-{}", std::process::id()));
+        // Never over a file that is already there: if this is refused,
+        // nothing was created and nothing is removed.
+        let mut temp = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp_path)?;
+        let done = write_compact(&mut temp, &mut store).and_then(|()| {
+            // The old file must be closed before anything is renamed over
+            // it on some platforms.
+            drop(store);
+            fs::rename(&temp_path, path)?;
+            Ok(())
+        });
+        if done.is_err() {
+            let _ = fs::remove_file(&temp_path);
+            return Err(done.expect_err("checked above"));
+        }
+        let after = fs::metadata(path)?.len();
+        Ok(Compact {
+            before,
+            after,
+            kept,
+        })
+    }
+}
+
+/// What compacting a sidecar did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Compact {
+    /// Size of the file before, in bytes.
+    pub before: u64,
+    /// Size of the file after, in bytes.
+    pub after: u64,
+    /// Thumbnails kept: one record for each key.
+    pub kept: usize,
+}
+
+/// Writes the store's last record for each key into `temp`, a new file,
+/// and flushes it.
+fn write_compact(temp: &mut File, store: &mut ThumbStore<File>) -> Result<(), CoreError> {
+    temp.write_all(&THUMBS_HEADER)?;
+    let keys: Vec<[u8; 32]> = store.keys().collect();
+    for key in keys {
+        let Some(image) = store.get(&key)? else {
+            continue;
+        };
+        temp.write_all(&encode_thumbnail_record(&key, &image)?)?;
+    }
+    temp.sync_all()?;
+    Ok(())
 }
 
 impl<R: Storage> ThumbStore<R> {

@@ -327,14 +327,23 @@ fn run_thumbnails(
             // outlive the run that looked at it.
             store.make_whole()?;
             store.flush()?;
+            let (replaced, cut, held) = (store.replaced(), store.cut(), store.len());
+            // A run that made every thumbnail again has superseded every
+            // record it had: leave only the last one for each original.
+            let compacted = if *again {
+                drop(store);
+                Some(albumen_core::ThumbStore::compact(&sidecar)?)
+            } else {
+                None
+            };
             // Warnings first, then the result, as everywhere in this tool.
-            if store.replaced() {
+            if replaced {
                 eprintln!(
                     "albumen: {} was not a thumbnail file. It was replaced by an empty one.",
                     sidecar.display()
                 );
             }
-            if let Some(cut) = store.cut() {
+            if let Some(cut) = cut {
                 eprintln!(
                     "albumen: NOTE: {} ended in {cut} bytes of an unfinished record. They were cut off. Nothing in this file is irreplaceable.",
                     sidecar.display()
@@ -348,6 +357,15 @@ fn run_thumbnails(
             for (name, reason) in &report.failed {
                 eprintln!("albumen: FAILED, no thumbnail made for {name}: {reason}");
             }
+            if let Some(compact) = compacted {
+                println!(
+                    "{} compacted: {} bytes to {} ({} thumbnails)",
+                    sidecar.display(),
+                    compact.before,
+                    compact.after,
+                    compact.kept
+                );
+            }
             println!(
                 "thumbnails {}: {} made, {} already there, {} not images, {} failed ({} in {})",
                 pack.display(),
@@ -355,7 +373,7 @@ fn run_thumbnails(
                 report.present,
                 report.not_images.len(),
                 report.failed.len(),
-                store.len(),
+                held,
                 sidecar.display()
             );
             Ok(if report.failed.is_empty() {

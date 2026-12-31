@@ -251,6 +251,96 @@ fn every_truncation_and_bit_flip_never_panics_and_lose_only_what_follows() {
     }
 }
 #[test]
+fn compacting_keeps_the_last_record_for_each_key_and_nothing_else() {
+    let dir = TempDir::new("thumbs-compact");
+    let path = dir.join("p.thumbs");
+    let mut store = ThumbStore::open(&path).expect("open");
+    for round in 0..4u8 {
+        store.append(&KEY_A, &[round; 3_000]).expect("append");
+        store.append(&KEY_B, &[round; 10]).expect("append");
+    }
+    // A torn tail goes with the superseded records.
+    drop(store);
+    let mut torn = fs::read(&path).expect("file");
+    torn.extend_from_slice(&[0, 0, 0, 0, 1, 2]);
+    fs::write(&path, &torn).expect("write");
+
+    let compact = albumen_core::ThumbStore::compact(&path).expect("compact");
+    assert_eq!(compact.before as usize, torn.len());
+    assert_eq!(compact.kept, 2);
+    let after = fs::read(&path).expect("file");
+    assert_eq!(compact.after as usize, after.len());
+    // Header, then exactly one record for each key, both the last ones.
+    assert_eq!(&after[..THUMBS_HEADER_LEN], THUMBS_HEADER);
+    assert_eq!(
+        after.len(),
+        THUMBS_HEADER_LEN + 4 + 32 + 3_000 + 32 + 4 + 32 + 10 + 32
+    );
+    let mut reopened = ThumbStore::open(&path).expect("open");
+    assert_eq!(reopened.len(), 2);
+    assert_eq!(reopened.records(), 2, "no superseded record is left");
+    assert_eq!(
+        reopened.file_len(),
+        reopened.valid_len(),
+        "no torn tail is left"
+    );
+    assert_eq!(only(&mut reopened, &KEY_A), Some(vec![3u8; 3_000]));
+    assert_eq!(only(&mut reopened, &KEY_B), Some(vec![3u8; 10]));
+    // The file it was written through is gone.
+    let mut left: Vec<String> = fs::read_dir(&dir.0)
+        .expect("dir")
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    left.sort();
+    assert_eq!(left, ["p.thumbs"]);
+
+    // Compacting what is already compact changes nothing that a reader
+    // sees. The order of records is not fixed, so the bytes may differ.
+    let again = albumen_core::ThumbStore::compact(&path).expect("compact");
+    assert_eq!(again.before, again.after);
+    assert_eq!(again.kept, 2);
+    let mut twice = ThumbStore::open(&path).expect("open");
+    assert_eq!(twice.records(), 2);
+    assert_eq!(only(&mut twice, &KEY_A), Some(vec![3u8; 3_000]));
+    assert_eq!(only(&mut twice, &KEY_B), Some(vec![3u8; 10]));
+}
+
+#[test]
+fn a_failed_compaction_leaves_the_old_file_as_it_was() {
+    let dir = TempDir::new("thumbs-compact-fails");
+    let path = dir.join("p.thumbs");
+    let mut store = ThumbStore::open(&path).expect("open");
+    store.append(&KEY_A, &[1, 2, 3]).expect("append");
+    store.append(&KEY_A, &[9]).expect("append");
+    drop(store);
+    let before = fs::read(&path).expect("file");
+
+    // The new file's name is taken, so it cannot be created.
+    let mut in_the_way = path.as_os_str().to_owned();
+    in_the_way.push(format!(".compact-{}", std::process::id()));
+    let in_the_way = PathBuf::from(in_the_way);
+    fs::write(&in_the_way, b"something else").expect("write");
+    assert!(albumen_core::ThumbStore::compact(&path).is_err());
+    assert_eq!(
+        fs::read(&path).expect("file"),
+        before,
+        "the old file is untouched"
+    );
+    // The file in the way is not removed: it was never ours.
+    assert_eq!(fs::read(&in_the_way).expect("file"), b"something else");
+
+    // Without it, the same compaction goes through.
+    fs::remove_file(&in_the_way).expect("remove");
+    let compact = albumen_core::ThumbStore::compact(&path).expect("compact");
+    assert_eq!(compact.kept, 1);
+    assert_eq!(compact.before as usize, before.len());
+    let mut reopened = ThumbStore::open(&path).expect("open");
+    assert_eq!(reopened.records(), 1);
+    assert_eq!(only(&mut reopened, &KEY_A), Some(vec![9]));
+}
+
+#[test]
 fn a_torn_tail_is_cut_at_the_first_append_and_nothing_is_saved() {
     let dir = TempDir::new("thumbs-torn-tail");
     let path = dir.join("p.thumbs");

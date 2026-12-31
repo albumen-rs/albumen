@@ -64,7 +64,7 @@ What works today, from the command line:
 | `albumen journal <journal.mva> show` | Prints the tags, favorites, captions and albums the journal holds. |
 | `albumen journal <journal.mva> export <file>` | Copies the journal. Never overwrites a file. |
 | `albumen journal <journal.mva> tag <hash> <tag>` | Also `untag`, `favorite`, `unfavorite`, `caption <hash> [text]`, `album <name>`, `album-add <id> <hash>`, `album-remove <id> <hash>`, `album-delete <id>`. |
-| `albumen thumbnails <pack.mva> build` | Makes the 256 px WebP thumbnail of every committed JPEG, PNG, GIF, WebP, BMP and TIFF in the pack, upright, and appends it to `<pack.mva>.thumbs`. Entries already done are left alone; `--again` makes them again. |
+| `albumen thumbnails <pack.mva> build` | Makes the 256 px WebP thumbnail of every committed JPEG, PNG, GIF, WebP, BMP and TIFF in the pack, upright, and appends it to `<pack.mva>.thumbs`. Entries already done are left alone; `--again` makes them again and then rewrites the file with only the newest thumbnail of each. |
 | `albumen thumbnails <pack.mva> status` | Says how many of the pack's originals have a thumbnail. Nothing is created or changed. |
 | `albumen thumbnails <pack.mva> extract <hash> <file>` | Writes one thumbnail to a file. Never overwrites a file. |
 
