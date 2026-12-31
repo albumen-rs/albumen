@@ -913,13 +913,14 @@ The index carries no custom checksums and no torn-tail rules. A damaged,
 stale or old-schema index is deleted and rebuilt. Its schema version is
 stored inside it; a mismatch is treated as no index.
 
-### Schema (version 1)
+### Schema (version 2)
 
 | Table     | Columns                                                                 |
 | --------- | ----------------------------------------------------------------------- |
 | `meta`    | `schema_version` (one row)                                              |
 | `packs`   | `id`, `path` (unique), `file_length`, `entry_count`                     |
 | `entries` | `hash` (32 bytes), `pack_id`, `frame_offset`, `payload_length`, `original_length`, `codec_id`, `name` (BLOB), `name_encoding` |
+| `photos`  | `hash` (32 bytes, primary key), `width`, `height`, `orientation`, `taken_at`, `camera_make`, `camera_model` |
 
 - **Names are BLOBs, never text.** A name is stored as its bytes with the
   entry's encoding flag, exactly as the pack holds them, so a Linux
@@ -937,7 +938,13 @@ stored inside it; a mismatch is treated as no index.
 - **Duplicate hashes are kept**, one row per pack that holds the hash. A
   lookup returns all of them and picks the lowest pack path, then the
   lowest frame offset, so an answer is the same on every machine.
-- **Dimensions, camera model and date taken are not in the index yet.**
-  They require a decode pass over the originals (section 6) and are
-  deferred to a later change.
+- **Photo metadata is in the `photos` table (ADR 0007)**, one row per
+  distinct hash, every column nullable: `width` and `height` from the
+  original's format header, and `orientation`, `taken_at` (as
+  `YYYY-MM-DD HH:MM:SS`, no time zone), `camera_make` and `camera_model`
+  from the EXIF the original carries, `NULL` where there is none. No
+  GPS coordinates. An original's hash cannot change without its bytes
+  changing, so `rebuild` never touches the `photos` rows; the command
+  that fills them reads the original's bytes, proved against the hash
+  first.
 
