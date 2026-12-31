@@ -274,51 +274,7 @@ impl Index {
     /// [`IndexError::Sqlite`], or [`IndexError::TooLarge`] for a column
     /// that should never hold such a value.
     pub fn entries(&self) -> Result<Vec<IndexedEntry>, IndexError> {
-        let mut stmt = self.conn.prepare(
-            "SELECT e.hash, p.path, e.frame_offset, e.payload_length,
-                    e.original_length, e.codec_id, e.name, e.name_encoding,
-                    COUNT(*) OVER (PARTITION BY e.hash)
-             FROM entries e JOIN packs p ON p.id = e.pack_id
-             ORDER BY p.path, e.frame_offset",
-        )?;
-        let rows = stmt.query_map([], |row| {
-            Ok((
-                row.get::<_, Vec<u8>>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, i64>(2)?,
-                row.get::<_, i64>(3)?,
-                row.get::<_, i64>(4)?,
-                row.get::<_, i64>(5)?,
-                row.get::<_, Vec<u8>>(6)?,
-                row.get::<_, i64>(7)?,
-                row.get::<_, i64>(8)?,
-            ))
-        })?;
-        rows.map(|row| {
-            let (
-                hash,
-                pack,
-                frame_offset,
-                payload_length,
-                original_length,
-                codec_id,
-                name,
-                name_encoding,
-                copies,
-            ) = row?;
-            Ok(IndexedEntry {
-                hash: hash.try_into().map_err(|_| IndexError::TooLarge)?,
-                pack: PathBuf::from(pack),
-                frame_offset: u64_len(frame_offset)?,
-                payload_length: u64_len(payload_length)?,
-                original_length: u64_len(original_length)?,
-                codec_id: u8::try_from(codec_id).map_err(|_| IndexError::TooLarge)?,
-                name,
-                name_encoding: u8::try_from(name_encoding).map_err(|_| IndexError::TooLarge)?,
-                copies: usize::try_from(copies).unwrap_or(1),
-            })
-        })
-        .collect()
+        self.query_entries("", &[])
     }
 
     /// The entry the index holds for a hash, by the rule of `SPEC.md`
@@ -379,6 +335,137 @@ impl Index {
             name_encoding: u8::try_from(name_encoding).map_err(|_| IndexError::TooLarge)?,
             copies: usize::try_from(copies).unwrap_or(1),
         }))
+    }
+
+    /// The entries whose stored name holds `text` as bytes, in pack
+    /// order. The comparison is exact bytes, never folded: `Paris` and
+    /// `paris` are two names, as the journal's tags are.
+    ///
+    /// # Errors
+    ///
+    /// [`IndexError::Sqlite`], or [`IndexError::TooLarge`] for a column
+    /// that should never hold such a value.
+    pub fn search_names(&self, text: &[u8]) -> Result<Vec<IndexedEntry>, IndexError> {
+        self.query_entries("WHERE instr(e.name, ?1) > 0", &[&text])
+    }
+
+    /// The entries that have a date taken, in date order, each with its
+    /// date. An original whose camera wrote no date is not in the list;
+    /// a duplicate hash appears once per pack that holds it.
+    ///
+    /// # Errors
+    ///
+    /// [`IndexError::Sqlite`], or [`IndexError::TooLarge`] for a column
+    /// that should never hold such a value.
+    pub fn by_taken(&self) -> Result<Vec<(IndexedEntry, String)>, IndexError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT e.hash, p.path, e.frame_offset, e.payload_length,
+                    e.original_length, e.codec_id, e.name, e.name_encoding,
+                    COUNT(*) OVER (PARTITION BY e.hash), ph.taken_at
+             FROM entries e
+             JOIN packs p ON p.id = e.pack_id
+             JOIN photos ph ON ph.hash = e.hash
+             WHERE ph.taken_at IS NOT NULL
+             ORDER BY ph.taken_at, p.path, e.frame_offset",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, Vec<u8>>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, i64>(3)?,
+                row.get::<_, i64>(4)?,
+                row.get::<_, i64>(5)?,
+                row.get::<_, Vec<u8>>(6)?,
+                row.get::<_, i64>(7)?,
+                row.get::<_, i64>(8)?,
+                row.get::<_, String>(9)?,
+            ))
+        })?;
+        rows.map(|row| {
+            let (
+                hash,
+                pack,
+                frame_offset,
+                payload_length,
+                original_length,
+                codec_id,
+                name,
+                name_encoding,
+                copies,
+                taken_at,
+            ) = row?;
+            Ok((
+                IndexedEntry {
+                    hash: hash.try_into().map_err(|_| IndexError::TooLarge)?,
+                    pack: PathBuf::from(pack),
+                    frame_offset: u64_len(frame_offset)?,
+                    payload_length: u64_len(payload_length)?,
+                    original_length: u64_len(original_length)?,
+                    codec_id: u8::try_from(codec_id).map_err(|_| IndexError::TooLarge)?,
+                    name,
+                    name_encoding: u8::try_from(name_encoding).map_err(|_| IndexError::TooLarge)?,
+                    copies: usize::try_from(copies).unwrap_or(1),
+                },
+                taken_at,
+            ))
+        })
+        .collect()
+    }
+
+    /// The entries one WHERE clause selects, in pack order.
+    fn query_entries(
+        &self,
+        where_clause: &str,
+        parameter: &'_ [&'_ dyn rusqlite::ToSql],
+    ) -> Result<Vec<IndexedEntry>, IndexError> {
+        let sql = format!(
+            "SELECT e.hash, p.path, e.frame_offset, e.payload_length,
+                    e.original_length, e.codec_id, e.name, e.name_encoding,
+                    COUNT(*) OVER (PARTITION BY e.hash)
+             FROM entries e JOIN packs p ON p.id = e.pack_id
+             {where_clause}
+             ORDER BY p.path, e.frame_offset"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(parameter, |row| {
+            Ok((
+                row.get::<_, Vec<u8>>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, i64>(3)?,
+                row.get::<_, i64>(4)?,
+                row.get::<_, i64>(5)?,
+                row.get::<_, Vec<u8>>(6)?,
+                row.get::<_, i64>(7)?,
+                row.get::<_, i64>(8)?,
+            ))
+        })?;
+        rows.map(|row| {
+            let (
+                hash,
+                pack,
+                frame_offset,
+                payload_length,
+                original_length,
+                codec_id,
+                name,
+                name_encoding,
+                copies,
+            ) = row?;
+            Ok(IndexedEntry {
+                hash: hash.try_into().map_err(|_| IndexError::TooLarge)?,
+                pack: PathBuf::from(pack),
+                frame_offset: u64_len(frame_offset)?,
+                payload_length: u64_len(payload_length)?,
+                original_length: u64_len(original_length)?,
+                codec_id: u8::try_from(codec_id).map_err(|_| IndexError::TooLarge)?,
+                name,
+                name_encoding: u8::try_from(name_encoding).map_err(|_| IndexError::TooLarge)?,
+                copies: usize::try_from(copies).unwrap_or(1),
+            })
+        })
+        .collect()
     }
 
     /// The hashes that have a row in the `photos` table, as a set for

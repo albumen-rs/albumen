@@ -734,3 +734,98 @@ fn entries_and_lookup_hold_raw_bytes_for_a_raw_name() {
         }
     );
 }
+
+/// A JPEG whose EXIF says it was taken 2024-07-01 12:34:56, 640x480,
+/// orientation 6, by "Albumen Cameras AC-1".
+const CAMERA: &[u8] = include_bytes!("fixtures/exif-camera.jpg");
+
+#[test]
+fn search_names_finds_exact_bytes_and_nothing_folded() {
+    let dir = TempDir::new("index-search");
+    let pack = dir.join("a.mva");
+    let mut writer = PackWriter::create(&pack).expect("create");
+    let first = add_one(&mut writer, b"Paris 2019.jpg", b"first");
+    let second = add_one(&mut writer, b"paris 2020.jpg", b"second");
+    writer.commit().expect("commit");
+    let index = dir.join("index.sqlite");
+    rebuild_index(&index, std::slice::from_ref(&pack)).expect("rebuild");
+    let store = Index::open(&index).expect("open");
+
+    let found = store.search_names(b"Paris").expect("search");
+    assert_eq!(found.len(), 1, "no case folding: {found:?}");
+    assert_eq!(found[0].name, b"Paris 2019.jpg".to_vec());
+    assert_eq!(found[0].frame_offset, first);
+
+    let found = store.search_names(b"paris").expect("search");
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].frame_offset, second);
+
+    let found = store.search_names(b".jpg").expect("search");
+    assert_eq!(found.len(), 2);
+    let found = store.search_names(b"Rome").expect("search");
+    assert!(found.is_empty());
+}
+
+#[test]
+fn by_taken_lists_only_dated_entries_oldest_first() {
+    let dir = TempDir::new("index-taken");
+    let pack = dir.join("a.mva");
+    let mut writer = PackWriter::create(&pack).expect("create");
+    let block = writer
+        .add_block(CodecId::Stored, &[], CAMERA)
+        .expect("add block");
+    writer
+        .add_entry(&entry_for(block, b"camera.jpg", CAMERA))
+        .expect("add entry");
+    let undated = add_one(&mut writer, b"no-date.jpg", b"undated original");
+    writer.commit().expect("commit");
+    let index = dir.join("index.sqlite");
+    rebuild_index(&index, std::slice::from_ref(&pack)).expect("rebuild");
+
+    // Without the metadata there is no date to sort by.
+    let store = Index::open(&index).expect("open");
+    assert!(store.by_taken().expect("by taken").is_empty());
+
+    albumen_core::index_photos(&index, std::slice::from_ref(&pack), false).expect("photos");
+
+    let taken = store.by_taken().expect("by taken");
+    assert_eq!(taken.len(), 1, "the undated entry is not in the list");
+    assert_eq!(taken[0].0.name, b"camera.jpg".to_vec());
+    assert_eq!(taken[0].1, "2024-07-01 12:34:56");
+    // The undated entry is still in the index as an entry.
+    let entries = store.entries().expect("entries");
+    assert_eq!(entries.len(), 2);
+    assert!(entries.iter().any(|entry| entry.frame_offset == undated));
+}
+
+#[test]
+fn by_taken_orders_two_dates_oldest_first() {
+    let dir = TempDir::new("index-taken-order");
+    let pack = dir.join("a.mva");
+    let mut writer = PackWriter::create(&pack).expect("create");
+    // Two originals whose cameras wrote different dates.
+    const OLDER: &[u8] = include_bytes!("fixtures/exif-date-2020.jpg");
+    const NEWER: &[u8] = include_bytes!("fixtures/exif-date-2023.jpg");
+    for (name, bytes) in [(b"older.jpg" as &[u8], OLDER), (b"newer.jpg", NEWER)] {
+        let block = writer
+            .add_block(CodecId::Stored, &[], bytes)
+            .expect("add block");
+        writer
+            .add_entry(&entry_for(block, name, bytes))
+            .expect("add entry");
+    }
+    writer.commit().expect("commit");
+    let index = dir.join("index.sqlite");
+    rebuild_index(&index, std::slice::from_ref(&pack)).expect("rebuild");
+    albumen_core::index_photos(&index, std::slice::from_ref(&pack), false).expect("photos");
+
+    let taken = Index::open(&index)
+        .expect("open")
+        .by_taken()
+        .expect("by taken");
+    assert_eq!(taken.len(), 2);
+    assert_eq!(taken[0].1, "2020-01-01 08:00:00");
+    assert_eq!(taken[0].0.name, b"older.jpg".to_vec());
+    assert_eq!(taken[1].1, "2023-12-24 18:30:00");
+    assert_eq!(taken[1].0.name, b"newer.jpg".to_vec());
+}

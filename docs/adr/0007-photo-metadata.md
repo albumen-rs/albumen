@@ -95,8 +95,9 @@ it is not folded into `rebuild`.
 
 ## Still open
 
-1. **Queries over metadata** (sort by date taken, filter by camera) wait
-   for the table to exist and are then plain SQL and CLI work.
+1. **Queries over metadata.** Started 2027-01-01: `albumen index list
+   --taken` sorts the dated entries oldest first, and `search` finds
+   names by exact bytes. Filtering by camera or date range is open.
 2. **Thumbnails could carry orientation into `render`** so a thumbnail
    never re-reads EXIF; today the renderer reads orientation from the
    original each time.
