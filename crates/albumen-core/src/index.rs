@@ -252,6 +252,148 @@ impl Index {
     pub fn is_empty(&self) -> Result<bool, IndexError> {
         Ok(self.len()? == 0)
     }
+
+    /// Every entry the index holds, over every pack, in pack order: by
+    /// pack path, then frame offset. One row per pack that holds a hash,
+    /// so a duplicate appears once per pack.
+    ///
+    /// # Errors
+    ///
+    /// [`IndexError::Sqlite`], or [`IndexError::TooLarge`] for a column
+    /// that should never hold such a value.
+    pub fn entries(&self) -> Result<Vec<IndexedEntry>, IndexError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT e.hash, p.path, e.frame_offset, e.payload_length,
+                    e.original_length, e.codec_id, e.name, e.name_encoding,
+                    COUNT(*) OVER (PARTITION BY e.hash)
+             FROM entries e JOIN packs p ON p.id = e.pack_id
+             ORDER BY p.path, e.frame_offset",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, Vec<u8>>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, i64>(3)?,
+                row.get::<_, i64>(4)?,
+                row.get::<_, i64>(5)?,
+                row.get::<_, Vec<u8>>(6)?,
+                row.get::<_, i64>(7)?,
+                row.get::<_, i64>(8)?,
+            ))
+        })?;
+        rows.map(|row| {
+            let (
+                hash,
+                pack,
+                frame_offset,
+                payload_length,
+                original_length,
+                codec_id,
+                name,
+                name_encoding,
+                copies,
+            ) = row?;
+            Ok(IndexedEntry {
+                hash: hash.try_into().map_err(|_| IndexError::TooLarge)?,
+                pack: PathBuf::from(pack),
+                frame_offset: u64_len(frame_offset)?,
+                payload_length: u64_len(payload_length)?,
+                original_length: u64_len(original_length)?,
+                codec_id: u8::try_from(codec_id).map_err(|_| IndexError::TooLarge)?,
+                name,
+                name_encoding: u8::try_from(name_encoding).map_err(|_| IndexError::TooLarge)?,
+                copies: usize::try_from(copies).unwrap_or(1),
+            })
+        })
+        .collect()
+    }
+
+    /// The entry the index holds for a hash, by the rule of `SPEC.md`
+    /// section 14: of every pack that holds the hash, the lowest pack
+    /// path, then the lowest frame offset. `None` when the hash is in no
+    /// indexed pack.
+    ///
+    /// # Errors
+    ///
+    /// [`IndexError::Sqlite`], or [`IndexError::TooLarge`] for a column
+    /// that should never hold such a value.
+    pub fn lookup(&self, hash: &[u8; 32]) -> Result<Option<IndexedEntry>, IndexError> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT p.path, e.frame_offset, e.payload_length,
+                        e.original_length, e.codec_id, e.name, e.name_encoding,
+                        (SELECT COUNT(*) FROM entries e2 WHERE e2.hash = e.hash)
+                 FROM entries e JOIN packs p ON p.id = e.pack_id
+                 WHERE e.hash = ?1
+                 ORDER BY p.path, e.frame_offset LIMIT 1",
+                [hash],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, i64>(1)?,
+                        row.get::<_, i64>(2)?,
+                        row.get::<_, i64>(3)?,
+                        row.get::<_, i64>(4)?,
+                        row.get::<_, Vec<u8>>(5)?,
+                        row.get::<_, i64>(6)?,
+                        row.get::<_, i64>(7)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((
+            pack,
+            frame_offset,
+            payload_length,
+            original_length,
+            codec_id,
+            name,
+            name_encoding,
+            copies,
+        )) = row
+        else {
+            return Ok(None);
+        };
+        Ok(Some(IndexedEntry {
+            hash: *hash,
+            pack: PathBuf::from(pack),
+            frame_offset: u64_len(frame_offset)?,
+            payload_length: u64_len(payload_length)?,
+            original_length: u64_len(original_length)?,
+            codec_id: u8::try_from(codec_id).map_err(|_| IndexError::TooLarge)?,
+            name,
+            name_encoding: u8::try_from(name_encoding).map_err(|_| IndexError::TooLarge)?,
+            copies: usize::try_from(copies).unwrap_or(1),
+        }))
+    }
+}
+
+/// One entry, as the index holds it: exactly what its pack holds for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IndexedEntry {
+    /// BLAKE3 of the original bytes.
+    pub hash: [u8; 32],
+    /// Absolute path of the pack that holds it.
+    pub pack: PathBuf,
+    /// File offset of the entry's frame in its pack.
+    pub frame_offset: u64,
+    /// Length of the entry's block payload: the bytes the original takes
+    /// in the pack.
+    pub payload_length: u64,
+    /// Size of the original file.
+    pub original_length: u64,
+    /// The codec ID the entry records.
+    pub codec_id: u8,
+    /// The original's relative path, as bytes.
+    pub name: Vec<u8>,
+    /// The name's encoding byte, as `albumen_format::NameEncoding` stores
+    /// it.
+    pub name_encoding: u8,
+    /// How many indexed packs hold this hash. 1 unless the same original
+    /// is in more than one of them.
+    pub copies: usize,
 }
 
 /// A pack the index holds.

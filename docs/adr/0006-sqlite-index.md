@@ -134,8 +134,10 @@ on every machine.
 
 ## Still open
 
-1. **Queries.** Which list and search commands the CLI grows, and their
-   output shape, are the next PR after this one.
+1. **Queries.** Implemented so far: `albumen index list` (every entry, in
+   pack order) and `albumen index find <hash>` (the entry for a hash, by
+   the duplicate pick rule, with the other packs holding it counted).
+   Finding by name, and any richer search, is still open.
 2. **Derived photo metadata.** When dimensions, camera model and date taken
    join the index, their extraction pass needs its own ADR (it decodes
    every original once).

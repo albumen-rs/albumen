@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use albumen_core::{
-    index_status, packs_in, rebuild_index, Index, IndexError, PackState, PackWriter,
+    index_status, packs_in, rebuild_index, Index, IndexError, IndexedEntry, PackState, PackWriter,
 };
 use albumen_format::{CodecId, Entry, NameEncoding, FILE_HEADER_SIZE, FRAME_HEADER_SIZE};
 use rusqlite::Connection;
@@ -619,4 +619,118 @@ fn a_pack_with_no_commit_holds_nothing_for_the_index() {
     )
     .expect("status");
     assert_eq!(status.packs[0].state, PackState::Current { entries: 0 });
+}
+
+#[test]
+fn lookup_picks_the_lowest_pack_path_and_counts_the_copies() {
+    let dir = TempDir::new("index-lookup");
+    // Two packs, b named first on purpose: the pick rule is by path, not
+    // by the order the packs were given or written.
+    let a = dir.join("a.mva");
+    let b = dir.join("b.mva");
+    let mut writer = PackWriter::create(&a).expect("create a");
+    let offset_in_a = add_one(&mut writer, b"dupe.jpg", b"the very same bytes");
+    writer.commit().expect("commit a");
+    let mut writer = PackWriter::create(&b).expect("create b");
+    let offset_in_b = add_one(&mut writer, b"dupe.jpg", b"the very same bytes");
+    writer.commit().expect("commit b");
+    let index = dir.join("index.sqlite");
+    let report = rebuild_index(&index, &[a.clone(), b.clone()]).expect("rebuild");
+    assert_eq!(report.packs.len(), 2);
+
+    let store = Index::open(&index).expect("open");
+    let hash = *blake3::hash(b"the very same bytes").as_bytes();
+
+    let found = store.lookup(&hash).expect("lookup").expect("found");
+    assert_eq!(found.pack, absolute(&a), "the lowest pack path wins");
+    assert_eq!(found.frame_offset, offset_in_a);
+    assert_eq!(found.copies, 2);
+    assert_eq!(found.name, b"dupe.jpg".to_vec());
+    assert_eq!(found.original_length, b"the very same bytes".len() as u64);
+    assert_eq!(found.codec_id, CodecId::Stored.to_u8());
+
+    // A lookup is of one hash among all the entries: the other pack's row
+    // is the second in the list, and the list holds both.
+    let entries = store.entries().expect("entries");
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0].pack, absolute(&a));
+    assert_eq!(entries[1].pack, absolute(&b));
+    assert_eq!(entries[0].frame_offset, offset_in_a);
+    assert_eq!(entries[1].frame_offset, offset_in_b);
+    assert_eq!(entries[0], found);
+}
+
+#[test]
+fn lookup_misses_what_is_not_indexed_and_entries_are_ordered() {
+    let dir = TempDir::new("index-order");
+    let here = dir.join("here");
+    fs::create_dir_all(&here).expect("here");
+    // Two packs whose paths sort opposite to the order they are indexed.
+    let z = here.join("z.mva");
+    let a = here.join("a.mva");
+    let mut writer = PackWriter::create(&z).expect("create z");
+    let in_z = add_one(&mut writer, b"in-z.jpg", b"first bytes");
+    writer.commit().expect("commit z");
+    let mut writer = PackWriter::create(&a).expect("create a");
+    let in_a = add_one(&mut writer, b"in-a.jpg", b"second bytes");
+    writer.commit().expect("commit a");
+    let index = dir.join("index.sqlite");
+    rebuild_index(&index, &[z.clone(), a.clone()]).expect("rebuild");
+
+    let store = Index::open(&index).expect("open");
+    let entries = store.entries().expect("entries");
+    assert_eq!(
+        entries
+            .iter()
+            .map(|entry| entry.name.clone())
+            .collect::<Vec<_>>(),
+        vec![b"in-a.jpg".to_vec(), b"in-z.jpg".to_vec()],
+        "ordered by pack path, not by the order given"
+    );
+    assert_eq!(entries[0].frame_offset, in_a);
+    assert_eq!(entries[1].frame_offset, in_z);
+
+    let nowhere = *blake3::hash(b"never packed").as_bytes();
+    assert_eq!(store.lookup(&nowhere).expect("lookup"), None);
+}
+
+#[test]
+fn entries_and_lookup_hold_raw_bytes_for_a_raw_name() {
+    let dir = TempDir::new("index-raw-name");
+    let pack = dir.join("a.mva");
+    let mut writer = PackWriter::create(&pack).expect("create");
+    let raw = [0xFF, b'a', 0xFE, b'b'];
+    let block = writer
+        .add_block(CodecId::Stored, &[], b"bytes")
+        .expect("add block");
+    let mut entry = entry_for(block, &raw, b"bytes");
+    entry.name_encoding = NameEncoding::Raw;
+    let offset = writer.add_entry(&entry).expect("add entry");
+    writer.commit().expect("commit");
+    let index = dir.join("index.sqlite");
+    rebuild_index(&index, std::slice::from_ref(&pack)).expect("rebuild");
+
+    let store = Index::open(&index).expect("open");
+    let hash = *blake3::hash(b"bytes").as_bytes();
+    let found = store.lookup(&hash).expect("lookup").expect("found");
+    assert_eq!(found.name, raw.to_vec());
+    assert_eq!(found.name_encoding, NameEncoding::Raw.to_u8());
+    assert_eq!(found.frame_offset, offset);
+    let entries = store.entries().expect("entries");
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0], found);
+    assert_eq!(
+        entries[0],
+        IndexedEntry {
+            hash,
+            pack: absolute(&pack),
+            frame_offset: offset,
+            payload_length: 2 + b"bytes".len() as u64,
+            original_length: b"bytes".len() as u64,
+            codec_id: CodecId::Stored.to_u8(),
+            name: raw.to_vec(),
+            name_encoding: NameEncoding::Raw.to_u8(),
+            copies: 1,
+        }
+    );
 }
