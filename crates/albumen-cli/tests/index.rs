@@ -518,3 +518,167 @@ fn the_index_is_never_the_only_copy_the_pack_is_never_written_to() {
     assert_eq!(code(&run(&dir, &status)), 0);
     assert!(stdout(&run(&dir, &status)).contains("1 of 1 packs up to date"));
 }
+
+/// The hash of the `i`th file `packed` writes: the JPEG with the counter
+/// as `usize`, 8 bytes, exactly as `packed` appends it.
+fn packed_hash(i: usize) -> String {
+    let mut bytes = JPEG.to_vec();
+    bytes.extend_from_slice(&i.to_le_bytes());
+    hex(blake3::hash(&bytes).as_bytes())
+}
+
+/// 64 lowercase hexadecimal characters, as a hash is given and printed.
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+#[test]
+fn list_prints_every_entry_and_find_resolves_a_hash() {
+    let (dir, _) = packed("index-list", "photos", 2);
+    assert_eq!(
+        code(&run(
+            &dir,
+            &[
+                "index",
+                "{dir}/library/index.sqlite",
+                "rebuild",
+                "{dir}/photos.mva"
+            ]
+        )),
+        0
+    );
+
+    let output = run(&dir, &["index", "{dir}/library/index.sqlite", "list"]);
+    assert_eq!(code(&output), 0, "{}{}", stdout(&output), stderr(&output));
+    assert_eq!(stderr(&output), "");
+    let out = stdout(&output);
+    for i in 0..2 {
+        assert!(
+            out.contains(&packed_hash(i))
+                && out.contains("codec 2 at offset")
+                && out.contains("photos.mva"),
+            "missing file {i}: {out}"
+        );
+    }
+    assert!(out.contains("2 entries in 1 pack"), "{out}");
+
+    let hash = packed_hash(1);
+    let output = run(
+        &dir,
+        &["index", "{dir}/library/index.sqlite", "find", &hash],
+    );
+    assert_eq!(code(&output), 0, "{}{}", stdout(&output), stderr(&output));
+    assert_eq!(stderr(&output), "", "no duplicate note for one pack");
+    let out = stdout(&output);
+    assert!(out.contains(&hash), "{out}");
+    assert!(
+        out.contains("bytes, ") && out.contains("codec Lepton)"),
+        "{out}"
+    );
+    assert!(out.contains("in ") && out.contains("photos.mva"), "{out}");
+}
+
+#[test]
+fn find_notes_when_several_indexed_packs_hold_the_hash() {
+    let (dir, _) = packed("index-dup", "a", 1);
+    // The same bytes packed again, in a pack of a higher path.
+    let same = dir.join("a-0.jpg");
+    assert_eq!(
+        code(&albumen(&[
+            std::ffi::OsStr::new("pack"),
+            dir.join("b.mva").as_os_str(),
+            same.as_os_str(),
+        ])),
+        0
+    );
+    assert_eq!(
+        code(&run(
+            &dir,
+            &["index", "{dir}/library/index.sqlite", "rebuild", "{dir}"]
+        )),
+        0
+    );
+
+    let output = run(
+        &dir,
+        &[
+            "index",
+            "{dir}/library/index.sqlite",
+            "find",
+            &packed_hash(0),
+        ],
+    );
+
+    assert_eq!(code(&output), 0, "{}{}", stdout(&output), stderr(&output));
+    let err = stderr(&output);
+    assert!(
+        err.contains("2 of the packs indexed hold this hash"),
+        "{err}"
+    );
+    let out = stdout(&output);
+    assert!(out.contains("a.mva"), "{out}");
+    assert!(
+        !out.contains("b.mva"),
+        "the lowest path is printed, not the other: {out}"
+    );
+}
+
+#[test]
+fn find_says_when_the_hash_is_in_no_indexed_pack() {
+    let (dir, _) = packed("index-find-miss", "photos", 1);
+    assert_eq!(
+        code(&run(
+            &dir,
+            &[
+                "index",
+                "{dir}/library/index.sqlite",
+                "rebuild",
+                "{dir}/photos.mva"
+            ]
+        )),
+        0
+    );
+
+    let nowhere = hex(blake3::hash(b"never packed").as_bytes());
+    let output = run(
+        &dir,
+        &["index", "{dir}/library/index.sqlite", "find", &nowhere],
+    );
+
+    assert_eq!(code(&output), 1);
+    let err = stderr(&output);
+    assert!(err.contains("is in no indexed pack"), "{err}");
+    assert!(err.contains("rebuild"), "{err}");
+    assert_eq!(stdout(&output), "");
+}
+
+#[test]
+fn list_and_find_without_an_index_fail_and_make_nothing() {
+    let (dir, _) = packed("index-list-none", "photos", 1);
+
+    let output = run(&dir, &["index", "{dir}/library/index.sqlite", "list"]);
+
+    assert_eq!(code(&output), 1);
+    assert!(
+        stderr(&output).contains("there is no index at"),
+        "{}",
+        stderr(&output)
+    );
+    assert!(!dir.join("library").exists());
+
+    let output = run(
+        &dir,
+        &[
+            "index",
+            "{dir}/library/index.sqlite",
+            "find",
+            &packed_hash(0),
+        ],
+    );
+    assert_eq!(code(&output), 1);
+    assert!(
+        stderr(&output).contains("there is no index at"),
+        "{}",
+        stderr(&output)
+    );
+}

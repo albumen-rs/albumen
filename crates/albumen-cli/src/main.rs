@@ -145,6 +145,18 @@ enum IndexCommand {
         #[arg(value_name = "PACK_OR_FOLDER", required = true)]
         sources: Vec<PathBuf>,
     },
+    /// Print every entry the index holds, one per line: hash, original
+    /// size, name, and the pack and offset that hold it. Nothing is
+    /// created or changed.
+    List,
+    /// Say where an original named by its BLAKE3 hash is stored, and what
+    /// it is. When several indexed packs hold the same hash, the lowest
+    /// pack path wins, and the others are counted.
+    Find {
+        /// The original's BLAKE3 hash, 64 hexadecimal characters.
+        #[arg(value_name = "HASH")]
+        original: String,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -562,6 +574,81 @@ fn run_index(index: &Path, command: &IndexCommand) -> Result<ExitCode, albumen_c
                 ExitCode::FAILURE
             })
         }
+        IndexCommand::List => {
+            let Some(store) = albumen_core::Index::open_existing(index)? else {
+                return Err(problem(format!(
+                    "there is no index at {}. Run `albumen index {} rebuild <pack or folder>` first.",
+                    index.display(),
+                    index.display()
+                )));
+            };
+            let entries = store.entries()?;
+            let packs = store.packs()?.len();
+            for entry in &entries {
+                println!(
+                    "{}  {} bytes  {}  codec {} at offset {} in {}",
+                    hex(&entry.hash),
+                    entry.original_length,
+                    String::from_utf8_lossy(&entry.name),
+                    entry.codec_id,
+                    entry.frame_offset,
+                    entry.pack.display()
+                );
+            }
+            println!(
+                "index {}: {} entries in {} pack{}",
+                index.display(),
+                entries.len(),
+                packs,
+                if packs == 1 { "" } else { "s" }
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+        IndexCommand::Find { original } => {
+            let Some(store) = albumen_core::Index::open_existing(index)? else {
+                return Err(problem(format!(
+                    "there is no index at {}. Run `albumen index {} rebuild <pack or folder>` first.",
+                    index.display(),
+                    index.display()
+                )));
+            };
+            let hash = parse_hash(original)?;
+            let Some(entry) = store.lookup(&hash)? else {
+                eprintln!(
+                    "albumen: {} is in no indexed pack. If it was packed after the last rebuild, run `albumen index {} rebuild`.",
+                    hex(&hash),
+                    index.display()
+                );
+                return Ok(ExitCode::FAILURE);
+            };
+            println!(
+                "{}: {} ({} bytes, {} bytes stored, codec {}) in {} at offset {}",
+                hex(&hash),
+                String::from_utf8_lossy(&entry.name),
+                entry.original_length,
+                entry.payload_length,
+                codec_name(entry.codec_id),
+                entry.pack.display(),
+                entry.frame_offset
+            );
+            if entry.copies > 1 {
+                eprintln!(
+                    "albumen: {} of the packs indexed hold this hash; this is the one with the lowest path",
+                    entry.copies
+                );
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+    }
+}
+
+/// The name of a codec the index holds, by the registry of SPEC section 7.
+fn codec_name(id: u8) -> String {
+    match albumen_format::CodecId::from_u8(id) {
+        Some(albumen_format::CodecId::Stored) => "Stored".into(),
+        Some(albumen_format::CodecId::Zstd) => "Zstd".into(),
+        Some(albumen_format::CodecId::Lepton) => "Lepton".into(),
+        None => format!("unknown ({id})"),
     }
 }
 

@@ -69,6 +69,8 @@ What works today, from the command line:
 | `albumen thumbnails <pack.mva> extract <hash> <file>` | Writes one thumbnail to a file. Never overwrites a file. |
 | `albumen index <index.sqlite> rebuild <pack or folder>...` | Makes the index hold exactly the packs given: each file, or every `.mva` directly inside each folder. What it held before is replaced. A pack that cannot be read is skipped and reported. |
 | `albumen index <index.sqlite> status <pack or folder>...` | Says for each pack whether the index is up to date with it. Nothing is created or changed. |
+| `albumen index <index.sqlite> list` | Prints every entry the index holds: hash, original size, name, codec, offset, and the pack that holds it. Nothing is created or changed. |
+| `albumen index <index.sqlite> find <hash>` | Says where an original named by its BLAKE3 hash is stored, and what it is. When several indexed packs hold the hash, the lowest pack path is shown and the rest are counted. |
 
 Thumbnails are only a cache and **can always be rebuilt**: delete
 `<pack.mva>.thumbs` and run `build` again. The pack is never written to while
