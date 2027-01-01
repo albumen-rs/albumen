@@ -31,13 +31,14 @@ dependencies.
 From this directory:
 
 ```sh
-mkdir -p fuzz/corpus/replay
-cargo +nightly fuzz run replay fuzz/corpus/replay ../spec/test-vectors \
+mkdir -p corpus/replay
+cargo +nightly fuzz run replay corpus/replay ../spec/test-vectors \
     -- -max_total_time=900
 ```
 
-libFuzzer needs the first corpus directory to exist, and writes the units
-it discovers into it.
+Paths are relative to this `fuzz/` directory. libFuzzer needs the first
+corpus directory to exist, and writes the units it discovers into it
+(`fuzz/corpus/replay/`, git-ignored).
 
 libFuzzer reads the frozen vectors in `../spec/test-vectors` as seeds and
 writes the corpus it discovers into `fuzz/corpus/replay/`, which is
