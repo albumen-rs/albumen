@@ -9,6 +9,7 @@
 //! keeps each pack's thumbnails in a sidecar file that is only a cache.
 //! [`index`] is the SQLite index of what the packs hold, which is only a
 //! cache too.
+//! [`library`] says where the library's own files live.
 //! [`reader`] and [`writer`] are the streaming reader and the two-barrier
 //! writer underneath them.
 //!
@@ -20,6 +21,7 @@
 pub mod index;
 pub mod ingest;
 pub mod journal;
+pub mod library;
 pub mod metadata;
 pub mod names;
 pub mod reader;
@@ -35,7 +37,8 @@ pub use index::{
     SCHEMA_VERSION,
 };
 pub use ingest::{
-    ingest, is_pack_in_sequence, IngestItem, IngestOptions, IngestReport, PackReport, Skipped,
+    collect, ingest, is_pack_in_sequence, IngestItem, IngestOptions, IngestReport, PackReport,
+    Skipped,
 };
 pub use journal::{
     compact_journal, copy_journal, export_text, read_journal, read_journal_from, Journal,
@@ -52,7 +55,9 @@ pub use thumbs::{
     rebuild as rebuild_thumbnails, render as render_thumbnail, sidecar_path, Compact, Storage,
     ThumbStore, ThumbnailError, ThumbnailReport, THUMBNAIL_EDGE, THUMBNAIL_QUALITY,
 };
-pub use verify::{report, unpack, verify, UnpackReport, VerifyEntry, VerifyReport};
+pub use verify::{
+    report, restore_original, unpack, verify, UnpackReport, VerifyEntry, VerifyReport,
+};
 pub use writer::{Commit, PackWriter};
 
 /// Why an existing pack cannot be written to.
@@ -142,4 +147,11 @@ pub enum CoreError {
     /// is touched by the index.
     #[error(transparent)]
     Index(#[from] IndexError),
+    /// An original was restored for viewing and did not decode to its
+    /// recorded hash and size. It was not returned.
+    #[error("the original at offset {offset} does not decode to its recorded hash and size")]
+    OriginalMismatch {
+        /// File offset of the entry's frame.
+        offset: u64,
+    },
 }

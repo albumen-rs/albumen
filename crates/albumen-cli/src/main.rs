@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use albumen_core::{
-    ingest, report, unpack, verify, IngestItem, IngestOptions, NotWritable, UserState,
+    collect, ingest, report, unpack, verify, IngestOptions, NotWritable, UserState,
 };
 use albumen_format::{EXTENSION, FORMAT_VERSION};
 use clap::{Parser, Subcommand};
@@ -356,22 +356,26 @@ fn main() -> ExitCode {
     }
 }
 
-/// The library folder this run resolves to: `--library DIR` when given,
-/// else `Albumen` inside the OS's Documents folder (ADR 0008). The OS
-/// giving no Documents folder is not an error to hide: the command asks
-/// for an explicit path instead.
+/// The library folder this run resolves to, by the one rule in
+/// `albumen_core::library` (ADR 0008). The OS giving no Documents folder
+/// is not an error to hide: the command asks for an explicit path instead.
 fn library_folder(cli: &Cli) -> Result<(PathBuf, String), albumen_core::CoreError> {
-    if let Some(folder) = &cli.library {
-        return Ok((folder.clone(), format!("--library {}", folder.display())));
-    }
-    match dirs::document_dir() {
-        Some(documents) => Ok((
-            documents.join("Albumen"),
-            "the default, Albumen inside your Documents folder".into(),
-        )),
-        None => Err(problem(
-            "the OS gives no Documents folder, so there is no default library folder. Name the file explicitly, or pass --library DIR.".into(),
-        )),
+    albumen_core::library::library_folder(cli.library.as_deref())
+        .map(|(folder, origin)| (folder, describe(origin)))
+        .map_err(|_| {
+            problem(
+                "the OS gives no Documents folder, so there is no default library folder. Name the file explicitly, or pass --library DIR.".into(),
+            )
+        })
+}
+
+/// What decided a resolved path, in the user's words.
+fn describe(origin: albumen_core::library::Origin) -> String {
+    use albumen_core::library::Origin;
+    match origin {
+        Origin::Given => "named on the command line".into(),
+        Origin::Library(folder) => format!("--library {}", folder.display()),
+        Origin::Default => "the default, Albumen inside your Documents folder".into(),
     }
 }
 
@@ -386,8 +390,10 @@ fn resolve(
     if let Some(path) = given {
         return Ok((path.clone(), "named on the command line".into()));
     }
-    let (folder, source) = library_folder(cli)?;
-    Ok((folder.join(file_name), format!("{source} ({file_name})")))
+    let (path, origin) =
+        albumen_core::library::resolve(cli.library.as_deref(), given.as_deref(), file_name)
+            .map_err(|_| problem("the OS gives no Documents folder, so there is no default library folder. Name the file explicitly, or pass --library DIR.".into()))?;
+    Ok((path, format!("{} ({file_name})", describe(origin))))
 }
 
 fn run(cli: &Cli, command: &Command) -> Result<ExitCode, albumen_core::CoreError> {
@@ -1280,7 +1286,7 @@ fn run_pack(
     let mut items = Vec::new();
     let mut problems = Vec::new();
     for input in inputs {
-        expand(input, pack, &mut items, &mut problems);
+        collect(input, pack, &mut items, &mut problems);
     }
     if items.is_empty() && !problems.is_empty() {
         for problem in &problems {
@@ -1451,89 +1457,4 @@ fn run_verify(pack: &Path) -> Result<ExitCode, albumen_core::CoreError> {
     } else {
         ExitCode::FAILURE
     })
-}
-
-/// Turns files and directories into the list of files to add.
-///
-/// A directory is added whole, stored under its own name. A symbolic link
-/// is never followed into a directory, so that an archive cannot be made to
-/// pull in files from outside the directory the user named.
-fn expand(input: &Path, pack: &Path, items: &mut Vec<IngestItem>, problems: &mut Vec<String>) {
-    let mut problem = |msg: String| problems.push(format!("{}: {msg}", input.display()));
-    let metadata = match fs::symlink_metadata(input) {
-        Ok(metadata) => metadata,
-        Err(err) => {
-            problem(format!("cannot read it: {err}"));
-            return;
-        }
-    };
-    if metadata.file_type().is_symlink() {
-        problem("it is a symbolic link, which is not followed".into());
-        return;
-    }
-    if metadata.is_dir() {
-        let root = input.to_path_buf();
-        let prefix = input.file_name().map(PathBuf::from).unwrap_or_default();
-        let mut queue = vec![root.clone()];
-        while let Some(dir) = queue.pop() {
-            let entries = match fs::read_dir(&dir) {
-                Ok(entries) => entries,
-                Err(err) => {
-                    problem(format!("cannot read {}: {err}", dir.display()));
-                    continue;
-                }
-            };
-            for entry in entries.flatten() {
-                let path = entry.path();
-                let Ok(meta) = entry.metadata() else {
-                    problem(format!("cannot read {}", path.display()));
-                    continue;
-                };
-                if meta.file_type().is_symlink() {
-                    problem(format!(
-                        "{}: it is a symbolic link, which is not followed",
-                        path.display()
-                    ));
-                } else if meta.is_dir() {
-                    queue.push(path);
-                } else if meta.is_file() {
-                    let Ok(relative) = path.strip_prefix(&root) else {
-                        continue;
-                    };
-                    let stored_as = prefix.join(relative);
-                    if same_file(&path, pack) {
-                        problem(format!("{}: it is the pack being written", path.display()));
-                    } else {
-                        items.push(IngestItem {
-                            source: path,
-                            stored_as,
-                        });
-                    }
-                }
-            }
-        }
-        return;
-    }
-    if metadata.is_file() {
-        if same_file(input, pack) {
-            problem("it is the pack being written".into());
-            return;
-        }
-        let stored_as = input.file_name().map(PathBuf::from).unwrap_or_default();
-        items.push(IngestItem {
-            source: input.to_path_buf(),
-            stored_as,
-        });
-        return;
-    }
-    problem("it is not a regular file or a directory".into());
-}
-
-/// Whether two paths name the same file. Compared by canonical path when
-/// both exist, since a pack that does not exist yet cannot be an input.
-fn same_file(a: &Path, b: &Path) -> bool {
-    match (a.canonicalize(), b.canonicalize()) {
-        (Ok(a), Ok(b)) => a == b,
-        _ => false,
-    }
 }
