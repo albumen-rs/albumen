@@ -1,6 +1,6 @@
 [package]
 name = "albumen-bench"
-description = "Benchmark harness for Albumen codecs. Placeholder."
+description = "Benchmark harness for Albumen: measures the corpus in albumen-corpus and reports what the README's expectations table states."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,4 +9,16 @@ repository.workspace = true
 authors.workspace = true
 publish = false
 
+[[bin]]
+name = "albumen-bench"
+path = "src/main.rs"
+
 [dependencies]
+albumen-core.workspace = true
+albumen-codecs.workspace = true
+albumen-format.workspace = true
+blake3.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+image.workspace = true
