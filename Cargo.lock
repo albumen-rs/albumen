@@ -28,7 +28,6 @@ dependencies = [
  "albumen-format",
  "blake3",
  "clap",
- "dirs",
  "image",
 ]
 
@@ -50,6 +49,7 @@ dependencies = [
  "albumen-codecs",
  "albumen-format",
  "blake3",
+ "dirs",
  "image",
  "image-webp",
  "kamadak-exif",

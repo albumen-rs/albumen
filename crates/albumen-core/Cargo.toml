@@ -17,6 +17,8 @@ heic = ["dep:libheif-rs"]
 albumen-codecs.workspace = true
 albumen-format.workspace = true
 blake3.workspace = true
+# The OS Documents folder, for the library's default (ADR 0008).
+dirs.workspace = true
 kamadak-exif.workspace = true
 image-webp.workspace = true
 image.workspace = true

@@ -19,6 +19,9 @@
 //! - A full pack is left alone. The next original goes into the next pack of
 //!   the same name: `photos.mva`, `photos-1.mva`, `photos-2.mva`.
 //! - A pack is never stored in itself or in another pack of its sequence.
+//! - The inputs come from [`collect`]: a file, or a folder walked
+//!   recursively. Symbolic links are not followed; each file it cannot
+//!   take is reported, and never stops the import.
 
 use std::collections::HashMap;
 use std::fs;
@@ -600,10 +603,152 @@ fn modified_time(path: &Path) -> (i64, u32) {
         })
 }
 
+/// The originals under `input`, as items for [`ingest`].
+///
+/// `input` is a file, or a folder whose regular files are taken
+/// recursively, each stored under its path relative to `input`'s parent.
+/// Nothing is read or written here beyond the directory listings, and no
+/// input is ever modified.
+///
+/// A file that cannot be taken is not an error: a line saying why is
+/// pushed onto `problems`, with its path. Symbolic links are not
+/// followed, and `pack` itself, if it is among the inputs, is left out.
+pub fn collect(input: &Path, pack: &Path, items: &mut Vec<IngestItem>, problems: &mut Vec<String>) {
+    let mut problem = |msg: String| problems.push(format!("{}: {msg}", input.display()));
+    let metadata = match fs::symlink_metadata(input) {
+        Ok(metadata) => metadata,
+        Err(err) => {
+            problem(format!("cannot read it: {err}"));
+            return;
+        }
+    };
+    if metadata.file_type().is_symlink() {
+        problem("it is a symbolic link, which is not followed".into());
+        return;
+    }
+    if metadata.is_dir() {
+        let root = input.to_path_buf();
+        let prefix = input.file_name().map(PathBuf::from).unwrap_or_default();
+        let mut queue = vec![root.clone()];
+        while let Some(dir) = queue.pop() {
+            let entries = match fs::read_dir(&dir) {
+                Ok(entries) => entries,
+                Err(err) => {
+                    problem(format!("cannot read {}: {err}", dir.display()));
+                    continue;
+                }
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let Ok(meta) = entry.metadata() else {
+                    problem(format!("cannot read {}", path.display()));
+                    continue;
+                };
+                if meta.file_type().is_symlink() {
+                    problem(format!(
+                        "{}: it is a symbolic link, which is not followed",
+                        path.display()
+                    ));
+                } else if meta.is_dir() {
+                    queue.push(path);
+                } else if meta.is_file() {
+                    let Ok(relative) = path.strip_prefix(&root) else {
+                        continue;
+                    };
+                    let stored_as = prefix.join(relative);
+                    if same_file(&path, pack) {
+                        problem(format!("{}: it is the pack being written", path.display()));
+                    } else {
+                        items.push(IngestItem {
+                            source: path,
+                            stored_as,
+                        });
+                    }
+                }
+            }
+        }
+        return;
+    }
+    if metadata.is_file() {
+        if same_file(input, pack) {
+            problem("it is the pack being written".into());
+            return;
+        }
+        let stored_as = input.file_name().map(PathBuf::from).unwrap_or_default();
+        items.push(IngestItem {
+            source: input.to_path_buf(),
+            stored_as,
+        });
+        return;
+    }
+    problem("it is not a regular file or a directory".into());
+}
+
+/// Whether two paths name the same file. Compared by canonical path when
+/// both exist, since a pack that does not exist yet cannot be an input.
+fn same_file(a: &Path, b: &Path) -> bool {
+    match (a.canonicalize(), b.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::is_pack_in_sequence;
+    use super::{collect, is_pack_in_sequence};
     use std::path::Path;
+
+    #[test]
+    fn a_folder_is_collected_under_its_own_name_and_links_are_left_out() {
+        let root = std::env::temp_dir().join(format!(
+            "albumen-collect-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        let photos = root.join("photos");
+        std::fs::create_dir_all(photos.join("2024")).expect("make the folders");
+        std::fs::write(photos.join("2024").join("a.jpg"), b"a").expect("write");
+        std::fs::write(photos.join("b.jpg"), b"b").expect("write");
+        std::fs::write(root.join("loose.png"), b"c").expect("write");
+        let pack = photos.join("pack.mva");
+        std::fs::write(&pack, b"not a pack yet, only a file to leave out").expect("write");
+
+        let (mut items, mut problems) = (Vec::new(), Vec::new());
+        collect(&photos, &pack, &mut items, &mut problems);
+        items.sort_by(|a, b| a.stored_as.cmp(&b.stored_as));
+        let stored: Vec<_> = items
+            .iter()
+            .map(|i| i.stored_as.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            stored,
+            [
+                Path::new("photos").join("2024").join("a.jpg"),
+                Path::new("photos").join("b.jpg")
+            ],
+            "{stored:?}"
+        );
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(
+            problems[0].contains("the pack being written"),
+            "{problems:?}"
+        );
+
+        // A single file: stored under its file name. A path that is not
+        // there: reported, never an error.
+        let (mut items, mut problems) = (Vec::new(), Vec::new());
+        collect(&root.join("loose.png"), &pack, &mut items, &mut problems);
+        assert_eq!(items[0].stored_as, Path::new("loose.png"));
+        assert!(problems.is_empty(), "{problems:?}");
+        collect(&root.join("missing.jpg"), &pack, &mut items, &mut problems);
+        assert_eq!(items.len(), 1);
+        assert!(problems[0].contains("cannot read it"), "{problems:?}");
+
+        std::fs::remove_dir_all(&root).expect("clean up");
+    }
 
     #[test]
     fn a_pack_and_its_sequence_are_told_apart_from_other_files() {

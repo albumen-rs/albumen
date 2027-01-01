@@ -132,6 +132,34 @@ pub(crate) fn restore<R: std::io::Read + std::io::Seek>(
     Ok(codec_for(block.codec).decode(&block.data)?)
 }
 
+/// One committed original, restored for viewing: the entry frame at
+/// `frame_offset` in `pack`, decoded, only if the bytes match the entry's
+/// recorded hash and size. That is the same proof `verify` and the
+/// thumbnail renderer make; nothing is shown that has not passed it.
+///
+/// The whole original is held in memory.
+///
+/// # Errors
+///
+/// [`CoreError::Format`] when no entry frame starts at `frame_offset`;
+/// [`CoreError::OriginalMismatch`] when the bytes do not prove out.
+pub fn restore_original(pack: &Path, frame_offset: u64) -> Result<Vec<u8>, CoreError> {
+    let mut reader = PackReader::open(pack)?;
+    let frame = reader.frame_at(frame_offset)?;
+    if frame.header.item_type != albumen_format::ItemType::Entry as u8 || frame.payload_is_head_only
+    {
+        return Err(CoreError::Format(
+            albumen_format::FormatError::InvalidType {
+                offset: frame_offset,
+            },
+        ));
+    }
+    let entry = albumen_format::Entry::decode(&frame.payload)?;
+    crate::thumbs::restored(&mut reader, &entry)?.ok_or(CoreError::OriginalMismatch {
+        offset: frame_offset,
+    })
+}
+
 /// What an unpack did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UnpackReport {
@@ -289,4 +317,97 @@ pub fn report(pack: &Path) -> Result<String, CoreError> {
 /// A hash as lowercase hex.
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::restore_original;
+    use crate::ingest::{collect, ingest, IngestOptions};
+    use std::path::PathBuf;
+
+    /// A fresh folder, removed when the guard drops.
+    struct Dir(PathBuf);
+
+    impl Dir {
+        fn new(tag: &str) -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "albumen-restore-{tag}-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .expect("clock")
+                    .as_nanos()
+            ));
+            std::fs::create_dir_all(&path).expect("make the folder");
+            Self(path)
+        }
+    }
+
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// The first entry frame's offset, and the first block frame's.
+    fn frames(pack: &std::path::Path) -> Option<(u64, u64)> {
+        let mut reader = crate::PackReader::open(pack).expect("open");
+        let (mut entry, mut block) = (None, None);
+        while let Some(item) = reader.next_item().expect("walk") {
+            match item {
+                crate::Item::Entry { offset, .. } => entry = entry.or(Some(offset)),
+                crate::Item::Block { offset, .. } => block = block.or(Some(offset)),
+                _ => {}
+            }
+        }
+        Some((entry?, block?))
+    }
+
+    #[test]
+    fn an_original_comes_back_by_its_entry_offset_and_nothing_else_does() {
+        let dir = Dir::new("ok");
+        let original = b"the bytes of a photograph";
+        std::fs::write(dir.0.join("a.txt"), original).expect("write the input");
+        let pack = dir.0.join("p.mva");
+        let mut items = Vec::new();
+        collect(&dir.0.join("a.txt"), &pack, &mut items, &mut Vec::new());
+        ingest(&pack, &items, IngestOptions::default()).expect("ingest");
+
+        let (offset, _) = frames(&pack).expect("read");
+        assert!(offset > albumen_format::FILE_HEADER_SIZE as u64);
+
+        let back = restore_original(&pack, offset).expect("restored");
+        assert_eq!(back, original);
+
+        // Not an entry frame: the file header is not one.
+        let err = restore_original(&pack, albumen_format::FILE_HEADER_SIZE as u64)
+            .expect_err("the first frame is a block, not an entry");
+        assert!(matches!(err, crate::CoreError::Format(_)), "{err}");
+        // Past the end.
+        assert!(restore_original(&pack, 1 << 40).is_err());
+    }
+
+    #[test]
+    fn an_original_that_no_longer_proves_out_is_refused_not_shown() {
+        let dir = Dir::new("torn");
+        std::fs::write(dir.0.join("a.txt"), b"0123456789").expect("write the input");
+        let pack = dir.0.join("p.mva");
+        let mut items = Vec::new();
+        collect(&dir.0.join("a.txt"), &pack, &mut items, &mut Vec::new());
+        ingest(&pack, &items, IngestOptions::default()).expect("ingest");
+
+        let (offset, block) = frames(&pack).expect("read");
+        let mut bytes = std::fs::read(&pack).expect("read the pack");
+        // Flip one byte of the block's data: the frame checksum catches it
+        // before anything is decoded.
+        bytes[block as usize + albumen_format::FRAME_HEADER_SIZE] ^= 0x01;
+        std::fs::write(&pack, &bytes).expect("damage the pack");
+
+        let err = restore_original(&pack, offset).expect_err("a damaged block");
+        assert!(
+            matches!(err, crate::CoreError::Format(_))
+                || matches!(err, crate::CoreError::OriginalMismatch { .. }),
+            "{err}"
+        );
+    }
 }
