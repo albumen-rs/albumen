@@ -41,7 +41,7 @@ jobs:
         run: cargo test --workspace
 
       - name: CLI starts
-        run: cargo run -q -- version
+        run: cargo run -q --bin albumen -- version
 
   heic-feature:
     # The optional heic feature (ADR 0009) links the system libheif

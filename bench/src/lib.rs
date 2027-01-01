@@ -158,14 +158,12 @@ pub struct FormatStats {
     pub format: &'static str,
     /// Committed entries of this type, duplicates included.
     pub files: u64,
-    /// Committed entries whose hash only one pack holds. The corpus's
-    /// own recorded duplicates still count here: they are distinct
-    /// files that happen to hold identical bytes, and dedupe is
-    /// reported overall, not per type.
+    /// Distinct hashes of this type among the entries.
     pub distinct: u64,
-    /// Sum of the originals' sizes.
+    /// Sum of the originals' sizes, once per hash.
     pub original_bytes: u64,
-    /// Sum of what the entries take in their packs: the block payloads.
+    /// Sum of the block payloads, once per hash: entries that share a
+    /// block with an earlier entry are not billed twice.
     pub stored_bytes: u64,
     /// Committed entries per codec name (`Stored`, `Zstd`, `Lepton`).
     pub codecs: BTreeMap<String, u64>,
@@ -201,6 +199,7 @@ pub fn saved_pct(original: u64, stored: u64) -> f64 {
 pub fn storage_by_format(corpus: &[CorpusFile], entries: &[IndexedEntry]) -> Vec<FormatStats> {
     let mut formats: BTreeMap<&'static str, FormatStats> = BTreeMap::new();
     let mut formats_by_hash: BTreeMap<[u8; 32], &'static str> = BTreeMap::new();
+    let mut counted_hashes: std::collections::HashSet<[u8; 32]> = std::collections::HashSet::new();
     for file in corpus {
         formats_by_hash.entry(file.hash).or_insert(file.format);
     }
@@ -213,11 +212,15 @@ pub fn storage_by_format(corpus: &[CorpusFile], entries: &[IndexedEntry]) -> Vec
             ..FormatStats::default()
         });
         stats.files += 1;
-        if entry.copies <= 1 {
+        // Every entry names a block, but entries whose hash the pack
+        // already held share that block with the first entry. The
+        // original and its stored bytes are counted once per hash;
+        // counting them per entry would bill dedupe as storage.
+        if counted_hashes.insert(entry.hash) {
             stats.distinct += 1;
+            stats.original_bytes += entry.original_length;
+            stats.stored_bytes += entry.payload_length;
         }
-        stats.original_bytes += entry.original_length;
-        stats.stored_bytes += entry.payload_length;
         let codec = match CodecId::from_u8(entry.codec_id) {
             Some(CodecId::Stored) => "Stored",
             Some(CodecId::Zstd) => "Zstd",
@@ -560,6 +563,9 @@ pub fn markdown(report: &Report) -> String {
         report.photo_rows,
         report.when,
     );
+    if report.thumbnail_failures > 0 {
+        let _ = writeln!(out, "Thumbnail failures: {}.", report.thumbnail_failures);
+    }
 
     out.push_str("\n## Storage by file type\n\n");
     out.push_str("| Type | Entries | Distinct | Original MB | Stored MB | Saved | Codecs |\n");
@@ -769,26 +775,31 @@ mod tests {
             name_encoding: 0,
             copies,
         };
-        // A pack skips a file whose hash it holds, so two corpus files
-        // with identical bytes leave one entry.
-        let stats = storage_by_format(&corpus, &[entry(1, 900, 2, b"a.jpg")]);
-        assert_eq!(stats.len(), 1);
-        let jpeg = &stats[0];
-        assert_eq!(jpeg.format, "jpeg");
-        assert_eq!(jpeg.files, 1, "the duplicate was skipped, not stored");
-        assert_eq!(jpeg.distinct, 1);
-        assert_eq!(jpeg.original_bytes, TINY_JPEG.len() as u64);
-        assert_eq!(jpeg.stored_bytes, 900);
-        assert_eq!(jpeg.codecs.get("Lepton"), Some(&1));
-        // The same hash held by two packs: two entries, none distinct.
+        // Two corpus files with identical bytes: the second entry shares
+        // the first's block, and the hash is counted once.
         let stats = storage_by_format(
             &corpus,
             &[entry(2, 900, 2, b"a.jpg"), entry(2, 900, 2, b"b.jpg")],
         );
+        assert_eq!(stats.len(), 1);
         let jpeg = &stats[0];
-        assert_eq!(jpeg.files, 2);
-        assert_eq!(jpeg.distinct, 0, "both entries' hash is in two packs");
-        assert_eq!(jpeg.stored_bytes, 1800);
+        assert_eq!(jpeg.format, "jpeg");
+        assert_eq!(jpeg.files, 2, "both entries counted");
+        assert_eq!(jpeg.distinct, 1, "one hash");
+        assert_eq!(
+            jpeg.original_bytes,
+            TINY_JPEG.len() as u64,
+            "the original is counted once"
+        );
+        assert_eq!(jpeg.stored_bytes, 900, "the shared block is billed once");
+        assert_eq!(jpeg.codecs.get("Lepton"), Some(&2), "both entries ran it");
+        // A single ordinary entry.
+        let stats = storage_by_format(&corpus, &[entry(1, 900, 2, b"a.jpg")]);
+        let jpeg = &stats[0];
+        assert_eq!(jpeg.files, 1);
+        assert_eq!(jpeg.distinct, 1);
+        assert_eq!(jpeg.original_bytes, TINY_JPEG.len() as u64);
+        assert_eq!(jpeg.stored_bytes, 900);
         let _ = fs::remove_dir_all(&root);
     }
 
