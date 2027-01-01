@@ -1,0 +1,12 @@
+# Albumen test vector: damage-truncated-frame
+# Frozen bytes; never regenerate to match an implementation (SPEC 12).
+# Authored with albumen-format 0.0.1 on 2027-01-02.
+format-version: 0
+header-error: none
+damage: TruncatedFrame
+commits: 0
+sealed: no
+committed-end: 32
+entries: 0
+pending: 1
+user-records: 0

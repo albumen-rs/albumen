@@ -812,7 +812,15 @@ The full suite, per vector:
 
 Each vector is a small `.mva` file plus a sidecar `<name>.txt` holding the
 format version, the BLAKE3 hash and byte size of every original it contains,
-and the expected outcome.
+and the expected outcome. `test-vectors/README.md` defines the sidecar
+format and the error-class tokens.
+
+The first frozen set exists since format version 0: 26 vectors covering
+valid packs, a journal, header refusals, and one vector per in-log damage
+class. `crates/albumen-format/tests/conformance.rs` runs them in CI. The
+pending-entry and entry-count caps need files too large to freeze and are
+covered by the in-tree tests instead; so is the recovery row, which
+belongs to `albumen-core`'s recovery tests.
 
 Rules:
 
