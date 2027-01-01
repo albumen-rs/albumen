@@ -20,9 +20,11 @@ repository = "https://github.com/albumen-rs/albumen"
 authors = ["Albumen contributors"]
 
 [workspace.dependencies]
-albumen-codecs = { path = "crates/albumen-codecs" }
-albumen-format = { path = "crates/albumen-format" }
-albumen-core = { path = "crates/albumen-core" }
+# Versioned alongside the path so the crates can be published to crates.io;
+# cargo keeps the path for local builds and drops it when packaging.
+albumen-codecs = { path = "crates/albumen-codecs", version = "0.0.1" }
+albumen-format = { path = "crates/albumen-format", version = "0.0.1" }
+albumen-core = { path = "crates/albumen-core", version = "0.0.1" }
 
 blake3 = "1.8"
 clap = { version = "4.6", features = ["derive"] }
