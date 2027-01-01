@@ -1,13 +1,12 @@
 [package]
 name = "albumen-core"
-description = "Albumen archive operations: ingest, dedupe, verify, recover. Stubs."
+description = "Albumen archive operations: ingest, verify, unpack, report, recover, the journal, thumbnails, and the index."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
-publish = false
 
 [features]
 # HEIC/HEIF/AVIF thumbnails through the system libheif (ADR 0009). Off by
