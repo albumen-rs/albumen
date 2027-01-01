@@ -532,6 +532,14 @@ fn read_at<R: Read + Seek>(file: &mut R, at: u64, buf: &mut [u8]) -> Result<usiz
 /// the thumbnail is upright. The result is lossy WebP at
 /// [`THUMBNAIL_QUALITY`]; a thumbnail is never compared with anything.
 pub fn render(original: &[u8]) -> Result<Vec<u8>, ThumbnailError> {
+    // With the optional heic feature (ADR 0009), libheif is registered as
+    // a decoder of the image crate, once, and the same path below reads
+    // HEIC, HEIF and AVIF. Without the feature those formats stay
+    // NotDecodable, exactly as before.
+    #[cfg(feature = "heic")]
+    static HEIC_HOOKS: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    #[cfg(feature = "heic")]
+    HEIC_HOOKS.get_or_init(libheif_rs::integration::image::register_all_decoding_hooks);
     let reader = ImageReader::new(std::io::Cursor::new(original))
         .with_guessed_format()
         .map_err(|err| ThumbnailError::Decode(err.to_string()))?;
@@ -540,6 +548,29 @@ pub fn render(original: &[u8]) -> Result<Vec<u8>, ThumbnailError> {
         err => ThumbnailError::Decode(err.to_string()),
     })?;
     // An orientation that cannot be read is left as "no transform".
+    // libheif's hook decoder reports no orientation; the container's own
+    // EXIF has it, and kamadak-exif reads HEIF containers directly. Only
+    // a shape the EXIF standard allows is taken; nothing is guessed.
+    #[cfg(feature = "heic")]
+    let orientation = {
+        let from_decoder = decoder
+            .orientation()
+            .unwrap_or(image::metadata::Orientation::NoTransforms);
+        if from_decoder != image::metadata::Orientation::NoTransforms {
+            from_decoder
+        } else if let Ok(exif) =
+            exif::Reader::new().read_from_container(&mut std::io::Cursor::new(original))
+        {
+            exif.get_field(exif::Tag::Orientation, exif::In::PRIMARY)
+                .and_then(|field| field.value.get_uint(0))
+                .filter(|value| (1..=8).contains(value))
+                .and_then(|value| image::metadata::Orientation::from_exif(value as u8))
+                .unwrap_or(from_decoder)
+        } else {
+            from_decoder
+        }
+    };
+    #[cfg(not(feature = "heic"))]
     let orientation = decoder
         .orientation()
         .unwrap_or(image::metadata::Orientation::NoTransforms);

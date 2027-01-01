@@ -1,6 +1,6 @@
 # ADR 0009: HEIC and HEIF thumbnails behind an optional feature
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2027-01-01
 
 ## Context

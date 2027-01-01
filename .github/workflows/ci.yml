@@ -43,6 +43,36 @@ jobs:
       - name: CLI starts
         run: cargo run -q -- version
 
+  heic-feature:
+    # The optional heic feature (ADR 0009) links the system libheif
+    # dynamically; this job keeps it compiling and passing without making
+    # libheif a requirement of the default jobs. Default builds stay
+    # LGPL-free; this one links the OS's library and embeds nothing.
+    name: heic feature (ubuntu)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache cargo build
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install libheif
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libheif-dev
+
+      - name: Clippy with the feature
+        run: cargo clippy -p albumen-core --features heic -- -D warnings
+
+      - name: Tests with the feature
+        run: cargo test -p albumen-core --features heic
+
   supply-chain:
     name: cargo deny and cargo audit
     runs-on: ubuntu-latest

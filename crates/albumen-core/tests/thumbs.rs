@@ -856,3 +856,52 @@ fn a_sidecar_of_another_pack_is_simply_added_to() {
     drop(store);
     assert_eq!(ThumbStore::open(&sidecar).expect("open").len(), 4);
 }
+
+/// A HEIF and an AVIF from the libheif-rs crate's own test data (MIT,
+/// https://github.com/Cykooz/libheif-rs), used here so the optional heic
+/// feature has something real to decode. Without the feature they are
+/// exactly what the renderer says they are: not decodable.
+#[cfg(feature = "heic")]
+mod heic {
+    use super::*;
+
+    const HEIF: &[u8] = include_bytes!("fixtures/libheif-rs-test.heif");
+    const AVIF: &[u8] = include_bytes!("fixtures/libheif-rs-test_nclx.avif");
+
+    #[test]
+    fn the_heic_feature_decodes_heif_and_avif_originals() {
+        for (name, original) in [("heif", HEIF), ("avif", AVIF)] {
+            match render(original) {
+                Ok(thumbnail) => {
+                    assert!(!thumbnail.is_empty(), "{name}");
+                    assert!(thumbnail.len() < 64 * 1024, "{name}: {}", thumbnail.len());
+                }
+                Err(err) => panic!("{name} should decode with the feature: {err}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_huge_heif_shrinks_to_the_thumbnail_edge() {
+        let thumbnail = render(HEIF).expect("decode");
+        // 1652x1791 in, 256 on the long edge out, upright WebP.
+        let decoded = image::load_from_memory(&thumbnail).expect("webp");
+        assert_eq!(decoded.height(), 256);
+    }
+}
+
+/// The fixtures themselves, without the feature: the container's EXIF is
+/// readable by kamadak-exif everywhere, which is what the renderer uses
+/// for a HEIC's orientation when libheif's own decoder reports none.
+#[test]
+fn a_heif_container_s_exif_is_readable_without_libheif() {
+    const HEIF: &[u8] = include_bytes!("fixtures/libheif-rs-test.heif");
+    let read = exif::Reader::new().read_from_container(&mut std::io::Cursor::new(HEIF));
+    match read {
+        Ok(exif) => {
+            // Whatever the fixture carries, the container parses.
+            let _ = exif.get_field(exif::Tag::Orientation, exif::In::PRIMARY);
+        }
+        Err(err) => panic!("kamadak-exif reads HEIF containers: {err}"),
+    }
+}

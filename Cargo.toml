@@ -37,6 +37,11 @@ rusqlite = { version = "0.44", features = ["bundled"] }
 # EXIF reading for the index's photo metadata (ADR 0007). BSD-2-Clause.
 # The package is `kamadak-exif`; its library target is `exif`.
 kamadak-exif = "0.6.2"
+# HEIC/HEIF/AVIF decoding for thumbnails, behind the optional `heic`
+# feature (ADR 0009): an MIT wrapper around the system libheif (LGPL-3.0),
+# which is linked dynamically and never distributed by us. The package is
+# `libheif-rs`; version gates keep us at libheif >= 1.17.
+libheif-rs = { version = "3.1", default-features = false, features = ["v1_17", "image"] }
 rustix = { version = "1.1", features = ["fs"] }
 thiserror = "2.0"
 zstd = "0.14"

@@ -331,6 +331,13 @@ fn main() -> ExitCode {
             println!(
                 "format  .{FORMAT_VERSION} ({EXTENSION}), experimental: no stability guarantee"
             );
+            // Whether this build can decode HEIC, HEIF and AVIF for
+            // thumbnails (ADR 0009). Compile-time fact, always honest.
+            #[cfg(feature = "heic")]
+            let heic = "enabled";
+            #[cfg(not(feature = "heic"))]
+            let heic = "disabled (thumbnails are made from JPEG, PNG, GIF, WebP, BMP and TIFF; build with --features heic to add HEIC, HEIF and AVIF)";
+            println!("heic    {heic}");
             ExitCode::SUCCESS
         }
         Some(command) => match run(&cli, command) {
