@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 pub mod gallery;
+pub mod import;
 pub mod jobs;
 pub mod library;
 pub mod sources;
@@ -12,6 +13,7 @@ use std::sync::Arc;
 
 use albumen_core::library::{INDEX_FILE, JOURNAL_FILE};
 use gallery::{Gallery, Refreshed, SharedThumbCache, Step, ThumbCache};
+use import::Imported;
 use library::Overview;
 use tauri::ipc::Channel;
 use tauri::State;
@@ -96,26 +98,73 @@ async fn refresh_library(
     on_step: Channel<Step>,
 ) -> Result<Refreshed, String> {
     let folder = folder(library)?;
-    let (id, flag) = jobs.start();
-    let jobs = Arc::clone(jobs.inner());
     let index_path = folder.join(INDEX_FILE);
-    let result = tauri::async_runtime::spawn_blocking(move || {
-        let mut stop = jobs::StopFlag(flag);
-        let outcome = gallery::refresh(
+    let result = off_main_thread(jobs, move |stop| {
+        gallery::refresh(
             &folder,
             &index_path,
             &|step| {
                 let _ = on_step.send(step);
             },
-            &mut stop,
-        );
-        jobs.finish(id);
-        outcome
+            stop,
+        )
     })
     .await
     .map_err(|err| format!("the refresh could not finish: {err}"))??;
     thumbs.clear();
     Ok(result)
+}
+
+/// Imports the photographs under `photographs` into new packs in
+/// `destination` (ADR 0011, decisions 7 and 8), then brings the caches up
+/// to date, sending each step to the window. Runs off the main thread;
+/// [`cancel_job`] stops it cleanly between files.
+#[tauri::command]
+async fn import_photographs(
+    jobs: State<'_, Arc<jobs::Jobs>>,
+    thumbs: State<'_, SharedThumbCache>,
+    library: Option<String>,
+    photographs: String,
+    destination: String,
+    on_step: Channel<Step>,
+) -> Result<Imported, String> {
+    let folder = folder(library)?;
+    let index_path = folder.join(INDEX_FILE);
+    let photographs = PathBuf::from(photographs);
+    let destination = PathBuf::from(destination);
+    let result = off_main_thread(jobs, move |stop| {
+        import::import(
+            &folder,
+            &index_path,
+            &photographs,
+            &destination,
+            &|step| {
+                let _ = on_step.send(step);
+            },
+            stop,
+        )
+    })
+    .await
+    .map_err(|err| format!("the import could not finish: {err}"))??;
+    thumbs.clear();
+    Ok(result)
+}
+
+/// Runs one job on the blocking pool with a stop flag, and forgets it when
+/// it ends.
+async fn off_main_thread<T: Send + 'static>(
+    jobs: State<'_, Arc<jobs::Jobs>>,
+    work: impl FnOnce(&mut jobs::StopFlag) -> T + Send + 'static,
+) -> Result<T, String> {
+    let (id, flag) = jobs.start();
+    let jobs = Arc::clone(jobs.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        let outcome = work(&mut jobs::StopFlag(flag));
+        jobs.finish(id);
+        outcome
+    })
+    .await
+    .map_err(|err| format!("the job could not finish: {err}"))
 }
 
 /// Asks the running refresh to stop at its next unit of work. Whether
@@ -138,6 +187,7 @@ pub fn run() {
             thumbnail,
             original,
             refresh_library,
+            import_photographs,
             cancel_running
         ])
         .run(tauri::generate_context!())

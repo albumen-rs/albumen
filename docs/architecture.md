@@ -4,7 +4,8 @@ Albumen keeps photographs safe by keeping the original bytes and treating
 everything else as rebuildable. This document describes the crates and the
 flow of data through them. Status: pre-alpha; the CLI works end to end and
 the desktop app has a design (ADR 0011) and browses a library: a grid of
-thumbnails, each photograph full size. It cannot yet import or organise.
+thumbnails, each photograph full size. It imports photographs from a
+folder into new packs and cannot yet organise them.
 
 ```
              original files

@@ -2,10 +2,12 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   addSource,
   cancelRunning,
+  importPhotographs,
   overview,
   photos as fetchPhotos,
   pickPackOrFolder,
   refresh,
+  type Imported,
   type Overview,
   type Photo,
   type Step,
@@ -21,11 +23,15 @@ import {
   summary,
 } from "./lib/view";
 import { Grid, PhotoView } from "./components/Gallery";
+import { ImportSheet } from "./components/ImportSheet";
 import "./App.css";
 
 interface Job {
   step: Step | null;
 }
+
+/** The sheet over the window: an import being set up, or one that ended. */
+type Sheet = { kind: "choose" } | { kind: "result"; done: Imported };
 
 export default function App() {
   const [view, setView] = useState<Overview | null>(null);
@@ -33,6 +39,7 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [job, setJob] = useState<Job | null>(null);
+  const [sheet, setSheet] = useState<Sheet | null>(null);
   const [query, setQuery] = useState("");
   const [openAt, setOpenAt] = useState<number | null>(null);
   const [details, setDetails] = useState(false);
@@ -80,10 +87,29 @@ export default function App() {
     }
   }
 
+  async function startImport(photographs: string, destination: string) {
+    setJob({ step: null });
+    setSheet(null);
+    setNotice(null);
+    try {
+      const done = await importPhotographs(photographs, destination, (step) => setJob({ step }));
+      setSheet({ kind: "result", done });
+      const [held, gallery] = await Promise.all([overview(null), fetchPhotos()]);
+      setView(held);
+      setAll(gallery.photos);
+      setJournalWarning(gallery.warning);
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setJob(null);
+    }
+  }
+
   const shown = useMemo(() => (all === null ? [] : search(all, query)), [all, query]);
   const sections = useMemo(() => byMonth(shown), [shown]);
 
   const close = useCallback(() => setOpenAt(null), []);
+  const closeSheet = useCallback(() => setSheet(null), []);
   const open = useCallback((photo: Photo) => {
     setOpenAt(shown.findIndex((p) => p === photo));
   }, [shown]);
@@ -115,6 +141,9 @@ export default function App() {
           />
         )}
         <div className="spacer" />
+        <button type="button" className="primary" onClick={() => setSheet({ kind: "choose" })} disabled={running}>
+          Import…
+        </button>
         <button type="button" className="ghost" onClick={() => void add()} disabled={running}>
           Add packs…
         </button>
@@ -200,12 +229,16 @@ export default function App() {
               Albumen keeps photographs in <code>.mva</code> packs and shows them here. This
               library shows no pack yet.
             </p>
-            <button type="button" className="primary" onClick={() => void add()} disabled={running}>
-              Add a pack or folder…
+            <button
+              type="button"
+              className="primary"
+              onClick={() => setSheet({ kind: "choose" })}
+              disabled={running}
+            >
+              Import photographs…
             </button>
             <p className="hint">
-              Packs are made from the command line for now: <code>albumen pack photos.mva</code>{" "}
-              <em>a folder of photographs</em>.
+              Or show packs you already have, made with the command line or another computer.
             </p>
           </div>
         )}
@@ -259,6 +292,14 @@ export default function App() {
 
       {openAt !== null && openAt >= 0 && (
         <PhotoView photos={shown} at={openAt} onClose={close} onMove={setOpenAt} />
+      )}
+
+      {sheet !== null && !running && (
+        <ImportSheet
+          state={sheet}
+          onClose={closeSheet}
+          onStart={(photographs, destination) => void startImport(photographs, destination)}
+        />
       )}
     </div>
   );
