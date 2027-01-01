@@ -81,9 +81,11 @@ cargo deny check licenses
 ## Results
 
 - 2027-01-02: first runs, against `albumen-format` 0.0.1 on Windows
-  (libFuzzer, ASan, the 8 valid vectors as seeds). 15 minutes continuous:
-  **13,894,285 executions at ~15,400 exec/s, 535 corpus units discovered,
-  no crashes, no hangs, no timeouts** (slowest unit under 1 ms).
+  (libFuzzer, ASan, the 8 valid vectors as seeds). **~40.8 million
+  executions over two sessions** (15 minutes, then 30 minutes continuing
+  from the discovered corpus), no crashes, no hangs, no timeouts, slowest
+  unit under 1 ms; coverage saturated at 576 edges. On CI (ubuntu): 6.6
+  million executions in 91 seconds, also clean.
 
 A finding is fixed like any bug: reproduce it, fix the parser, add the
 input to the in-tree tests if it is small enough, and record the fix in
