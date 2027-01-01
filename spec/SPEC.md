@@ -18,8 +18,10 @@ about reduced durability and says where a removed torn tail was saved.
 Recovery (section 10) writes the committed entries, then what the scan
 finds after the damage, marked commit-unverified, and only when the bytes
 match the entry's recorded hash. It stops at a frame of an unknown critical
-type unless given `--ignore-critical`. Not implemented yet:
-format-aware codecs beyond JPEG and zstd, thumbnails, and the index.
+type unless given `--ignore-critical`. Also implemented: the thumbnail
+sidecar (section 8), the user data journal (section 13), and the SQLite
+index (section 14). Not implemented yet: format-aware codecs beyond JPEG
+and zstd.
 
 Where this document and an ADR disagree, this document wins for the bytes and
 the ADR explains why. Words in **bold** such as **must** and **must not**
