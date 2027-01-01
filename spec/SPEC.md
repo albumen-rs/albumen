@@ -828,8 +828,10 @@ file of its own, and where that file is, is in
 ### Where the file lives
 
 The **library folder** is `Albumen` inside the user's Documents folder, as
-the operating system defines it (`Documents\Albumen` on Windows). It holds
-the journal and the SQLite index. The user may move it. The journal **must
+the operating system defines it (`Documents\Albumen` on Windows); this is
+the default the tools resolve when no file is named, and `--library DIR`
+names another folder for one run (ADR 0008). It holds the journal and the
+SQLite index. The user may move it. The journal **must
 not** live in the application's install folder, on read-only media, or on a
 disk that is not always attached: every change writes to it. The application
 **must** show where the journal is and that it **must be backed up**, and
@@ -907,7 +909,8 @@ per committed entry across the packs. It is **a cache**: deleting it loses
 nothing, and `rebuild` recreates it from the packs alone. The journal is
 **not** copied into it; user data is read from the journal when needed, so
 the "rebuildable without exception" statement of section 6 holds. The file
-is named on the command line, like the journal; no default location is set.
+is named on the command line, like the journal; with no file named, the
+default is `index.sqlite` in the library folder (section 13, ADR 0008).
 
 The index carries no custom checksums and no torn-tail rules. A damaged,
 stale or old-schema index is deleted and rebuilt. Its schema version is
