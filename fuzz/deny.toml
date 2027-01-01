@@ -1,0 +1,36 @@
+# cargo-deny configuration for the fuzz harness ONLY. This crate is
+# `publish = false`, excluded from the workspace, never built by CI, and
+# never distributed. The repository's licence policy lives in the root
+# `deny.toml` and is unchanged by this file: the shipped crates' allow-list
+# stays exactly as it is.
+#
+# Why this file exists: cargo-deny finds a config by walking up from the
+# current directory, so `cargo deny check` inside `fuzz/` would otherwise
+# apply the root policy — and fail on NCSA, which ships nowhere.
+#
+# The one difference from the root policy: NCSA (University of
+# Illinois/NCSA Open Source License), which arrives through
+# libfuzzer-sys 0.4.13 as `(MIT OR Apache-2.0) AND NCSA`. NCSA is
+# OSI-approved and FSF-free, BSD-like in effect. It is linked only into
+# this local fuzzing binary and never into anything shipped or published.
+
+[licenses]
+confidence-threshold = 0.8
+# The graph here is smaller than the workspace's; a listed license that this
+# graph does not use is fine.
+unused-allowed-license = "allow"
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "CC0-1.0",
+    "MPL-2.0",
+    "Unicode-3.0",
+    "Unicode-DFS-2016",
+    "Zlib",
+    # Local fuzzing only; see the comment above.
+    "NCSA",
+]
