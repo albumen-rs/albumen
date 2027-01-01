@@ -78,8 +78,14 @@ What works today, from the command line:
 
 Thumbnails are only a cache and **can always be rebuilt**: delete
 `<pack.mva>.thumbs` and run `build` again. The pack is never written to while
-they are made, and a pack without its thumbnails is complete. Other formats
-(HEIC and HEIF among them) get no thumbnail yet and are listed as skipped.
+they are made, and a pack without its thumbnails is complete. HEIC, HEIF and
+AVIF originals get thumbnails **only in a build with the optional `heic`
+feature** (`cargo build --features heic`, which needs the system libheif —
+`apt install libheif-dev`, `brew install libheif`, or vcpkg's dynamic triplet
+on Windows; `albumen version` says whether your build has it). Without it,
+those originals are listed as skipped and the archive is untouched. The
+feature links the system libheif (LGPL) dynamically and embeds nothing;
+there is no encoder in Albumen.
 
 The index is one SQLite file, `index.sqlite`, in the library folder
 (`Documents\Albumen`). It lists what the packs hold, one row per committed
@@ -122,9 +128,9 @@ Recovery never presents a file found after the damage as committed, and writes
 nothing that does not decode to its recorded hash. A pack is never repaired in
 place: recovery only reads it.
 
-Not implemented yet: format-aware codecs beyond JPEG, HEIC and HEIF
-thumbnails, searching the index by name or by metadata, and the desktop
-app. No GPS coordinates are read: they are your location history.
+Not implemented yet: format-aware codecs beyond JPEG, searching the
+index by name or by metadata, and the desktop app. No GPS coordinates are
+read: they are your location history.
 
 **Durability caveat:** on some volumes, typically exFAT and FAT USB drives
 and network shares, macOS refuses the full flush and Albumen falls back to a

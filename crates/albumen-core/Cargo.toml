@@ -9,6 +9,11 @@ repository.workspace = true
 authors.workspace = true
 publish = false
 
+[features]
+# HEIC/HEIF/AVIF thumbnails through the system libheif (ADR 0009). Off by
+# default: the default build links no C library and stays LGPL-free.
+heic = ["dep:libheif-rs"]
+
 [dependencies]
 albumen-codecs.workspace = true
 albumen-format.workspace = true
@@ -17,6 +22,10 @@ kamadak-exif.workspace = true
 image-webp.workspace = true
 image.workspace = true
 rusqlite.workspace = true
+# Optional, only with the heic feature: the default build never
+# compiles or links it (ADR 0009).
+libheif-rs = { workspace = true, optional = true }
+
 thiserror.workspace = true
 
 # The fallback flush for volumes that refuse F_FULLFSYNC. See src/sync.rs.

@@ -23,6 +23,15 @@ feature-depth = 1
 #     unsafe-free alternative: reading that folder needs the OS's API.
 #     Modifications to MPL files must be shared; we modify none of them.
 #
+# The licence rule as a policy (ADR 0009): these lists govern DEFAULT
+# builds, which contain no GPL/AGPL/LGPL code. An optional, off-by-default
+# feature (heic on albumen-core) may link the SYSTEM libheif, LGPL-3.0,
+# dynamically — never embedding a copy, never AGPL, decoders only. The
+# wrapper crate libheif-sys is MIT, so this graph stays clean; the LGPL
+# library is not a crate and is not distributed by us. The crate's
+# embedded-libheif build was rejected because it compiles x265 (GPL-2.0)
+# into the binary.
+#
 # A crate may list several licenses joined by OR. The allow-list is satisfied
 # if ANY of them is allowed, which is correct: we then take the permissive one.
 # Known cases in this dependency graph:
