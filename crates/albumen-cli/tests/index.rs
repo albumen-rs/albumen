@@ -970,3 +970,122 @@ fn search_finds_names_exactly_and_says_so() {
         stderr(&output)
     );
 }
+
+#[test]
+fn list_filters_by_camera_and_date_range_and_validates_the_dates() {
+    let (dir, pack) = packed("index-filter", "photos", 1);
+    let camera = dir.join("camera.jpg");
+    fs::write(&camera, CAMERA).expect("write camera");
+    let older = dir.join("older.jpg");
+    fs::write(&older, DATED_2020).expect("write older");
+    for input in [&camera, &older] {
+        assert_eq!(
+            code(&albumen(&[
+                std::ffi::OsStr::new("pack"),
+                pack.as_os_str(),
+                input.as_os_str(),
+            ])),
+            0
+        );
+    }
+    assert_eq!(
+        code(&run(
+            &dir,
+            &[
+                "index",
+                "{dir}/library/index.sqlite",
+                "rebuild",
+                "{dir}/photos.mva"
+            ]
+        )),
+        0
+    );
+    assert_eq!(
+        code(&run(
+            &dir,
+            &[
+                "index",
+                "{dir}/library/index.sqlite",
+                "photos",
+                "{dir}/photos.mva"
+            ]
+        )),
+        0
+    );
+
+    // A camera filter implies --taken and matches make or model.
+    let output = run(
+        &dir,
+        &[
+            "index",
+            "{dir}/library/index.sqlite",
+            "list",
+            "--camera",
+            "AC-1",
+        ],
+    );
+    assert_eq!(code(&output), 0, "{}{}", stdout(&output), stderr(&output));
+    let out = stdout(&output);
+    assert!(
+        out.contains("camera.jpg") && out.contains("2024-07-01"),
+        "{out}"
+    );
+    assert!(!out.contains("older.jpg"), "{out}");
+    assert!(out.contains(", filtered"), "{out}");
+
+    // A date range, both bounds inclusive.
+    let output = run(
+        &dir,
+        &[
+            "index",
+            "{dir}/library/index.sqlite",
+            "list",
+            "--from",
+            "2020-01-01",
+            "--to",
+            "2020-01-01",
+        ],
+    );
+    assert_eq!(code(&output), 0, "{}{}", stdout(&output), stderr(&output));
+    let out = stdout(&output);
+    assert!(
+        out.contains("older.jpg") && out.contains("2020-01-01"),
+        "{out}"
+    );
+    assert!(!out.contains("camera.jpg"), "{out}");
+
+    // A date that is not a date is refused before anything is printed.
+    let output = run(
+        &dir,
+        &[
+            "index",
+            "{dir}/library/index.sqlite",
+            "list",
+            "--from",
+            "yesterday",
+        ],
+    );
+    assert_eq!(code(&output), 1);
+    let err = stderr(&output);
+    assert!(err.contains("is not a date"), "{err}");
+    assert!(err.contains("2024-12-31"), "{err}");
+    assert_eq!(stdout(&output), "", "{out}");
+
+    // A camera with no matches is a valid answer, not an error.
+    let output = run(
+        &dir,
+        &[
+            "index",
+            "{dir}/library/index.sqlite",
+            "list",
+            "--camera",
+            "Nikon",
+        ],
+    );
+    assert_eq!(code(&output), 0);
+    assert!(
+        stdout(&output).contains("0 of 3 entries"),
+        "{}",
+        stdout(&output)
+    );
+}

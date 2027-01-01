@@ -95,9 +95,11 @@ it is not folded into `rebuild`.
 
 ## Still open
 
-1. **Queries over metadata.** Started 2027-01-01: `albumen index list
-   --taken` sorts the dated entries oldest first, and `search` finds
-   names by exact bytes. Filtering by camera or date range is open.
+1. **Queries over metadata.** Done 2027-01-01: `albumen index list
+   --taken` sorts the dated entries oldest first, `search` finds names by
+   exact bytes, and `--camera` (make or model, exact bytes) and
+   `--from`/`--to` (inclusive `YYYY-MM-DD` bounds) filter them. What is
+   left is presentation, not query: a nicer table, counts by camera.
 2. **Thumbnails could carry orientation into `render`** so a thumbnail
    never re-reads EXIF; today the renderer reads orientation from the
    original each time.

@@ -145,14 +145,26 @@ enum IndexCommand {
         #[arg(value_name = "PACK_OR_FOLDER", required = true)]
         sources: Vec<PathBuf>,
     },
-    /// Print entries the index holds, one per line. Without `--taken`,
-    /// every entry in pack order; with it, only entries whose camera
-    /// wrote a date taken, in date order, oldest first. Nothing is
-    /// created or changed.
+    /// Print entries the index holds, one per line. Without any of the
+    /// filters, every entry in pack order; with one, only entries whose
+    /// camera wrote a date taken, in date order, oldest first, passing
+    /// the filter. Nothing is created or changed.
     List {
         /// Only entries with a date taken, sorted by it.
         #[arg(long)]
         taken: bool,
+        /// Only entries whose camera's make or model holds this text,
+        /// compared exactly. Implies --taken.
+        #[arg(long, value_name = "TEXT")]
+        camera: Option<String>,
+        /// Only entries taken on or after this date, `YYYY-MM-DD`.
+        /// Implies --taken.
+        #[arg(long, value_name = "DATE")]
+        from: Option<String>,
+        /// Only entries taken on or before this date, `YYYY-MM-DD`.
+        /// Implies --taken.
+        #[arg(long, value_name = "DATE")]
+        to: Option<String>,
     },
     /// Print the entries whose stored name holds the text, as bytes,
     /// compared exactly: `Paris` does not find `paris`. Nothing is
@@ -615,7 +627,12 @@ fn run_index(index: &Path, command: &IndexCommand) -> Result<ExitCode, albumen_c
                 ExitCode::FAILURE
             })
         }
-        IndexCommand::List { taken } => {
+        IndexCommand::List {
+            taken,
+            camera,
+            from,
+            to,
+        } => {
             let Some(store) = albumen_core::Index::open_existing(index)? else {
                 return Err(problem(format!(
                     "there is no index at {}. Run `albumen index {} rebuild <pack or folder>` first.",
@@ -623,8 +640,29 @@ fn run_index(index: &Path, command: &IndexCommand) -> Result<ExitCode, albumen_c
                     index.display()
                 )));
             };
-            if *taken {
-                let entries = store.by_taken()?;
+            // A filter is about the date taken, so any of them sorts by
+            // it, not only --taken itself.
+            let taken = *taken || camera.is_some() || from.is_some() || to.is_some();
+            if taken {
+                for date in [from.as_ref(), to.as_ref()].into_iter().flatten() {
+                    let bytes = date.as_bytes();
+                    let shaped = bytes.len() == 10
+                        && bytes[0..4].iter().all(u8::is_ascii_digit)
+                        && bytes[4] == b'-'
+                        && bytes[5..7].iter().all(u8::is_ascii_digit)
+                        && bytes[7] == b'-'
+                        && bytes[8..10].iter().all(u8::is_ascii_digit);
+                    if !shaped {
+                        return Err(problem(format!(
+                            "{date} is not a date: YYYY-MM-DD expected, like 2024-12-31"
+                        )));
+                    }
+                }
+                let entries = store.dated(albumen_core::DatedFilter {
+                    camera: camera.as_deref(),
+                    from: from.as_deref(),
+                    to: to.as_deref(),
+                })?;
                 for (entry, taken_at) in &entries {
                     println!(
                         "{}  {}  {} bytes  {}  in {}",
@@ -636,10 +674,15 @@ fn run_index(index: &Path, command: &IndexCommand) -> Result<ExitCode, albumen_c
                     );
                 }
                 println!(
-                    "index {}: {} of {} entries have a date taken, oldest first",
+                    "index {}: {} of {} entries have a date taken, oldest first{}",
                     index.display(),
                     entries.len(),
-                    store.len()?
+                    store.len()?,
+                    if camera.is_some() || from.is_some() || to.is_some() {
+                        ", filtered"
+                    } else {
+                        ""
+                    }
                 );
             } else {
                 let entries = store.entries()?;
