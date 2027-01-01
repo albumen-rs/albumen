@@ -6,6 +6,9 @@ members = [
     "crates/albumen-core",
     "crates/albumen-cli",
     "bench",
+    # The desktop app (ADR 0011). A member, so fmt, clippy, test, deny and
+    # audit cover it like any other crate.
+    "app/src-tauri",
 ]
 # `fuzz/` is excluded on purpose: cargo-fuzz needs a nightly toolchain and
 # its own lockfile. Run it with `cargo +nightly fuzz run <target>`.
@@ -46,6 +49,9 @@ kamadak-exif = "0.6.2"
 libheif-rs = { version = "3.1", default-features = false, features = ["v1_17", "image"] }
 rustix = { version = "1.1", features = ["fs"] }
 thiserror = "2.0"
+# Commands to and from the desktop app's window (ADR 0011).
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 zstd = "0.14"
 
 [profile.release]

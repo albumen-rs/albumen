@@ -87,9 +87,12 @@ Three things stand between that and a window:
     operating system's webview is a system library, linked dynamically
     and never bundled, on every platform; it is recorded here the way ADR
     0009 records libheif. For npm, the first rule: MIT, Apache-2.0,
-    BSD-2-Clause, BSD-3-Clause, ISC and 0BSD only, checked in CI by a
-    script over the installed tree, since `cargo deny` cannot see it. AGPL
-    stays out everywhere, and no GPL, AGPL or LGPL *crate* is accepted.
+    BSD-2-Clause, BSD-3-Clause, ISC and 0BSD, and **MPL-2.0 for dependency
+    use only**, as `option-ext` is on the Rust side: Vite 8 depends on
+    `lightningcss`, which is MPL-2.0, and none of its files is modified.
+    The list is checked in CI by a script over the installed tree, since
+    `cargo deny` cannot see it. AGPL stays out everywhere, and no GPL,
+    AGPL or LGPL *crate* is accepted.
 11. **HEIC thumbnails follow the CLI**: the `heic` feature is passed
     through and off by default.
 12. **No installer yet.** The app runs from source and CI builds and
@@ -111,8 +114,12 @@ Three things stand between that and a window:
 ## What was verified, and what was not
 
 - Verified: the versions and licences named in decision 1, from the
-  registries. Verified once the manifest exists: `cargo deny check` over
-  the real tree, which is the check that counts.
+  registries. Verified with the app crate in the workspace, on 2027-01-01:
+  `cargo deny check` passes over the real tree, webview crates included,
+  so no crate in it is off the allow-list; and every npm package the
+  scaffold installs is on decision 10's list (48 with the test runner).
+  The scaffold pinned `typescript` 6.0 and `react` 19.3, where the
+  registry's "latest" showed TypeScript 7.1.
 - Not verified: that WebKit on macOS 11 and later shows the WebP
   thumbnails (WebKit has decoded WebP since Safari 14); only Windows is
   tested locally.
