@@ -61,7 +61,7 @@ What works today, from the command line:
 | `albumen unpack <pack.mva> <dir>` | Writes every original back bit-for-bit under its stored path. Never overwrites a file. |
 | `albumen report <pack.mva>` | Prints a pack's health. Exit status 1 if it is not healthy. |
 | `albumen recover <pack.mva> <dir>` | For a damaged pack. Writes every original it can prove: the committed ones, then what is found after the damage, marked *commit unverified*. `--ignore-critical` goes past frames of a kind this tool does not know. |
-| `albumen journal <journal.mva> show` | Prints the tags, favorites, captions and albums the journal holds. |
+| `albumen journal [journal.mva] show` | Prints the tags, favorites, captions and albums the journal holds. With no file named, `journal.mva` in the library folder. |
 | `albumen journal <journal.mva> export <file>` | Copies the journal. Never overwrites a file. |
 | `albumen journal <journal.mva> export-text <file>` | Writes the journal's state as a readable text file, so your work can be read without Albumen. Never overwrites a file. |
 | `albumen journal <journal.mva> compact` | Rewrites the journal to hold only the current state, dropping the history of changes. The new journal is written beside this one and checked before it replaces it. Refused for a damaged journal or one ending in an interrupted change. |
@@ -69,7 +69,7 @@ What works today, from the command line:
 | `albumen thumbnails <pack.mva> build` | Makes the 256 px WebP thumbnail of every committed JPEG, PNG, GIF, WebP, BMP and TIFF in the pack, upright, and appends it to `<pack.mva>.thumbs`. Entries already done are left alone; `--again` makes them again and then rewrites the file with only the newest thumbnail of each. |
 | `albumen thumbnails <pack.mva> status` | Says how many of the pack's originals have a thumbnail. Nothing is created or changed. |
 | `albumen thumbnails <pack.mva> extract <hash> <file>` | Writes one thumbnail to a file. Never overwrites a file. |
-| `albumen index <index.sqlite> rebuild <pack or folder>...` | Makes the index hold exactly the packs given: each file, or every `.mva` directly inside each folder. What it held before is replaced. A pack that cannot be read is skipped and reported. |
+| `albumen index [index.sqlite] rebuild <pack or folder>...` | Makes the index hold exactly the packs given: each file, or every `.mva` directly inside each folder. With no file named, `index.sqlite` in the library folder. What it held before is replaced. A pack that cannot be read is skipped and reported. |
 | `albumen index <index.sqlite> status <pack or folder>...` | Says for each pack whether the index is up to date with it. Nothing is created or changed. |
 | `albumen index <index.sqlite> list [--taken] [--camera TEXT] [--from DATE] [--to DATE]` | Prints entries the index holds: hash, original size, name, codec, offset, and the pack that holds them. With `--taken` or any filter, only entries whose camera wrote a date, in date order, oldest first; `--camera` matches the make or model exactly, and the dates are inclusive `YYYY-MM-DD` bounds. Nothing is created or changed. |
 | `albumen index <index.sqlite> search <text>` | Prints the entries whose stored name holds the text, compared exactly: `Paris` does not find `paris`. Nothing is created or changed. |
@@ -90,6 +90,12 @@ written to while it is made. A pack is up to date in it while the pack file's
 length is unchanged; after you pack more into it, `status` says it is stale
 and `rebuild` reads it again. A pack or folder you name that is not there is
 an error, and the index is left as it was.
+
+The library folder is `Albumen` inside your Documents folder. `--library
+DIR` names another folder for one run, and `albumen where` prints where
+the journal and the index are and what decided each path. A file named
+on the command line always beats the default. Packs are never defaulted:
+they live on whatever disk holds the photographs.
 
 Tags, favorites, captions and albums are your own work and **cannot be
 rebuilt** from the packs. They live in one journal file, `journal.mva`,

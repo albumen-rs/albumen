@@ -15,6 +15,13 @@ feature-depth = 1
 #   CC0-1.0, Unicode-3.0, Unicode-DFS-2016: permissive, used by blake3 and by
 #     the Unicode data inside clap's text wrapping.
 #   Zlib: permissive, accepted for future codec wrappers if needed.
+#   MPL-2.0: weak, file-level copyleft, OSI-approved. Accepted 2027-01-01
+#     for dependency use only, never for our own code, which stays
+#     MIT OR Apache-2.0. The one MPL crate in the graph is option-ext
+#     0.2.0, via dirs -> dirs-sys, which reads the OS's Documents folder
+#     for the library's default location (ADR 0008). There is no
+#     unsafe-free alternative: reading that folder needs the OS's API.
+#     Modifications to MPL files must be shared; we modify none of them.
 #
 # A crate may list several licenses joined by OR. The allow-list is satisfied
 # if ANY of them is allowed, which is correct: we then take the permissive one.
@@ -39,6 +46,7 @@ allow = [
     "BSD-3-Clause",
     "ISC",
     "CC0-1.0",
+    "MPL-2.0",
     "Unicode-3.0",
     "Unicode-DFS-2016",
     "Zlib",
