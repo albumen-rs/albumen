@@ -16,7 +16,8 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use albumen_core::{
-    index_status, packs_in, rebuild_index, Index, IndexError, IndexedEntry, PackState, PackWriter,
+    index_status, packs_in, rebuild_index, DatedFilter, Index, IndexError, IndexedEntry, PackState,
+    PackWriter,
 };
 use albumen_format::{CodecId, Entry, NameEncoding, FILE_HEADER_SIZE, FRAME_HEADER_SIZE};
 use rusqlite::Connection;
@@ -828,4 +829,95 @@ fn by_taken_orders_two_dates_oldest_first() {
     assert_eq!(taken[0].0.name, b"older.jpg".to_vec());
     assert_eq!(taken[1].1, "2023-12-24 18:30:00");
     assert_eq!(taken[1].0.name, b"newer.jpg".to_vec());
+}
+
+#[test]
+fn dated_filters_by_camera_and_by_date_bounds() {
+    let dir = TempDir::new("index-dated");
+    let pack = dir.join("a.mva");
+    let mut writer = PackWriter::create(&pack).expect("create");
+    const OLDER: &[u8] = include_bytes!("fixtures/exif-date-2020.jpg");
+    const NEWER: &[u8] = include_bytes!("fixtures/exif-date-2023.jpg");
+    const CAMERA: &[u8] = include_bytes!("fixtures/exif-camera.jpg");
+    for (name, bytes) in [
+        (b"older.jpg" as &[u8], OLDER),
+        (b"newer.jpg", NEWER),
+        (b"camera.jpg", CAMERA),
+    ] {
+        let block = writer
+            .add_block(CodecId::Stored, &[], bytes)
+            .expect("add block");
+        writer
+            .add_entry(&entry_for(block, name, bytes))
+            .expect("add entry");
+    }
+    writer.commit().expect("commit");
+    let index = dir.join("index.sqlite");
+    rebuild_index(&index, std::slice::from_ref(&pack)).expect("rebuild");
+    albumen_core::index_photos(&index, std::slice::from_ref(&pack), false).expect("photos");
+    let store = Index::open(&index).expect("open");
+
+    // Everything: the same as by_taken.
+    let all = store.dated(DatedFilter::default()).expect("dated");
+    assert_eq!(all.len(), 3, "three dated originals");
+
+    // A date range, both bounds inclusive.
+    let filtered = store
+        .dated(DatedFilter {
+            from: Some("2020-06-01"),
+            to: Some("2024-12-31"),
+            ..DatedFilter::default()
+        })
+        .expect("dated");
+    assert_eq!(
+        filtered
+            .iter()
+            .map(|(entry, _)| entry.name.clone())
+            .collect::<Vec<_>>(),
+        vec![b"newer.jpg".to_vec(), b"camera.jpg".to_vec()],
+        "2020-01-01 is out, the rest in date order"
+    );
+    let only_2020 = store
+        .dated(DatedFilter {
+            from: Some("2020-01-01"),
+            to: Some("2020-01-01"),
+            ..DatedFilter::default()
+        })
+        .expect("dated");
+    assert_eq!(only_2020.len(), 1);
+    assert_eq!(only_2020[0].0.name, b"older.jpg".to_vec());
+
+    // The camera, by make and by model, exactly as stored.
+    let by_make = store
+        .dated(DatedFilter {
+            camera: Some("Albumen Cameras"),
+            ..DatedFilter::default()
+        })
+        .expect("dated");
+    assert_eq!(by_make.len(), 1);
+    assert_eq!(by_make[0].0.name, b"camera.jpg".to_vec());
+    let by_model = store
+        .dated(DatedFilter {
+            camera: Some("AC-1"),
+            ..DatedFilter::default()
+        })
+        .expect("dated");
+    assert_eq!(by_model.len(), 1);
+    let folded = store
+        .dated(DatedFilter {
+            camera: Some("albumen cameras"),
+            ..DatedFilter::default()
+        })
+        .expect("dated");
+    assert!(folded.is_empty(), "no case folding, like every text here");
+
+    // Camera and range together.
+    let both = store
+        .dated(DatedFilter {
+            camera: Some("Albumen Cameras"),
+            from: Some("2025-01-01"),
+            ..DatedFilter::default()
+        })
+        .expect("dated");
+    assert!(both.is_empty(), "the camera's photo is from 2024");
 }

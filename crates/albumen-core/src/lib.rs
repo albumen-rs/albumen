@@ -30,8 +30,9 @@ pub mod verify;
 pub mod writer;
 
 pub use index::{
-    packs_in, rebuild as rebuild_index, status as index_status, Index, IndexError, IndexReport,
-    IndexedEntry, IndexedPack, PackIndexed, PackState, PackStatus, StatusReport, SCHEMA_VERSION,
+    packs_in, rebuild as rebuild_index, status as index_status, DatedFilter, Index, IndexError,
+    IndexReport, IndexedEntry, IndexedPack, PackIndexed, PackState, PackStatus, StatusReport,
+    SCHEMA_VERSION,
 };
 pub use ingest::{
     ingest, is_pack_in_sequence, IngestItem, IngestOptions, IngestReport, PackReport, Skipped,

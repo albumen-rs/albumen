@@ -358,17 +358,65 @@ impl Index {
     /// [`IndexError::Sqlite`], or [`IndexError::TooLarge`] for a column
     /// that should never hold such a value.
     pub fn by_taken(&self) -> Result<Vec<(IndexedEntry, String)>, IndexError> {
-        let mut stmt = self.conn.prepare(
+        self.dated(DatedFilter::default())
+    }
+
+    /// The dated entries that pass a filter, in date order. A `None`
+    /// bound passes everything; `camera` matches the make or the model as
+    /// bytes, compared exactly; the date bounds are `YYYY-MM-DD` strings
+    /// compared against the date part of `taken_at`, both bounds
+    /// inclusive.
+    ///
+    /// # Errors
+    ///
+    /// [`IndexError::Sqlite`], or [`IndexError::TooLarge`] for a column
+    /// that should never hold such a value.
+    pub fn dated(
+        &self,
+        filter: DatedFilter<'_>,
+    ) -> Result<Vec<(IndexedEntry, String)>, IndexError> {
+        // Owned strings, so that the parameters live as long as the
+        // query does, however the filter was built.
+        let camera = filter.camera.map(str::to_owned);
+        let from = filter.from.map(str::to_owned);
+        let to = filter.to.map(str::to_owned);
+        // One parameter per clause, in the order the SQL below uses them.
+        let mut parameters: Vec<&dyn rusqlite::ToSql> = Vec::new();
+        let mut clauses = Vec::new();
+        if let Some(camera) = &camera {
+            parameters.push(camera);
+            parameters.push(camera);
+            clauses
+                .push("instr(ph.camera_make, ?) > 0 OR instr(ph.camera_model, ?) > 0".to_string());
+        }
+        if let Some(from) = &from {
+            parameters.push(from);
+            clauses.push("substr(ph.taken_at, 1, 10) >= ?".to_string());
+        }
+        if let Some(to) = &to {
+            parameters.push(to);
+            clauses.push("substr(ph.taken_at, 1, 10) <= ?".to_string());
+        }
+        let where_clause = if clauses.is_empty() {
+            "WHERE ph.taken_at IS NOT NULL".to_string()
+        } else {
+            format!(
+                "WHERE ph.taken_at IS NOT NULL AND ({})",
+                clauses.join(") AND (")
+            )
+        };
+        let sql = format!(
             "SELECT e.hash, p.path, e.frame_offset, e.payload_length,
                     e.original_length, e.codec_id, e.name, e.name_encoding,
                     COUNT(*) OVER (PARTITION BY e.hash), ph.taken_at
              FROM entries e
              JOIN packs p ON p.id = e.pack_id
              JOIN photos ph ON ph.hash = e.hash
-             WHERE ph.taken_at IS NOT NULL
-             ORDER BY ph.taken_at, p.path, e.frame_offset",
-        )?;
-        let rows = stmt.query_map([], |row| {
+             {where_clause}
+             ORDER BY ph.taken_at, p.path, e.frame_offset"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(parameters), |row| {
             Ok((
                 row.get::<_, Vec<u8>>(0)?,
                 row.get::<_, String>(1)?,
@@ -596,6 +644,20 @@ pub struct IndexedPack {
     pub file_length: u64,
     /// How many entries the index holds for it.
     pub entries: usize,
+}
+
+/// A filter for [`Index::dated`]: every bound is optional, and `None`
+/// passes everything. The camera matches the make or the model as bytes;
+/// the date bounds are `YYYY-MM-DD` strings, both inclusive, compared
+/// against the date part of the stored `taken_at`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DatedFilter<'a> {
+    /// Text the camera's make or model must hold, compared exactly.
+    pub camera: Option<&'a str>,
+    /// Oldest date still listed, `YYYY-MM-DD`.
+    pub from: Option<&'a str>,
+    /// Newest date still listed, `YYYY-MM-DD`.
+    pub to: Option<&'a str>,
 }
 
 /// One pack as [`rebuild`] read it.
