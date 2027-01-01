@@ -24,6 +24,8 @@ use albumen_format::{
 use image::imageops::FilterType;
 use image::{DynamicImage, ImageDecoder, ImageReader};
 
+use crate::progress::{keep_going, Observe, Progress};
+
 use crate::names::display_name;
 use crate::verify::restore;
 use crate::{CoreError, PackReader};
@@ -631,6 +633,9 @@ pub struct ThumbnailReport {
     pub not_images: Vec<String>,
     /// Entries that are images, and whose thumbnail failed: name, and why.
     pub failed: Vec<(String, String)>,
+    /// Whether [`rebuild_observed`] stopped because its observer said so.
+    /// The sidecar is whole; the entries not reached are unlisted.
+    pub cancelled: bool,
 }
 
 /// Makes the thumbnails a pack is missing and appends them to its sidecar.
@@ -650,13 +655,44 @@ pub fn rebuild(
     store: &mut ThumbStore,
     again: bool,
 ) -> Result<ThumbnailReport, CoreError> {
+    rebuild_observed(pack, store, again, &mut |_| true)
+}
+
+/// [`rebuild`] that reports and can be stopped.
+///
+/// The observer is asked before each entry, with the entries passed so
+/// far and how many the pack holds. When it answers `false`, the entry
+/// last appended stays in the sidecar and nothing more is made: the
+/// sidecar is whole, [`ThumbnailReport::cancelled`] is set, and the
+/// entries not reached are in none of the report's lists.
+///
+/// # Errors
+///
+/// What [`rebuild`] returns.
+pub fn rebuild_observed(
+    pack: &Path,
+    store: &mut ThumbStore,
+    again: bool,
+    observer: &mut dyn Observe,
+) -> Result<ThumbnailReport, CoreError> {
     let mut reader = PackReader::open(pack)?;
     let contents = reader.read_to_end()?;
     let mut report = ThumbnailReport {
         entries: contents.entries.len(),
         ..ThumbnailReport::default()
     };
-    for entry in &contents.entries {
+    for (done, entry) in contents.entries.iter().enumerate() {
+        if !keep_going(
+            observer,
+            Progress {
+                done,
+                total: Some(contents.entries.len()),
+                current: display_name(entry),
+            },
+        ) {
+            report.cancelled = true;
+            break;
+        }
         if !again && store.contains(&entry.original_blake3) {
             report.present += 1;
             continue;

@@ -772,6 +772,7 @@ fn a_rebuild_makes_what_is_missing_then_finds_it_already_there() {
             present: 0,
             not_images: vec!["file3".into()],
             failed: vec![],
+            cancelled: false,
         }
     );
     assert_eq!(store.len(), 3);

@@ -14,12 +14,14 @@
 //! of Lepton-compressed photographs takes a fraction of a second each.
 
 use std::collections::HashSet;
+
 use std::io::{BufReader, Cursor};
 use std::path::{Path, PathBuf};
 
 use albumen_format::FormatError;
 
 use crate::index::{packs_in, Index, IndexError};
+use crate::progress::{keep_going, Observe, Progress};
 use crate::reader::PackReader;
 use crate::{CoreError, Item};
 
@@ -177,6 +179,10 @@ pub struct PhotosReport {
     pub packs: Vec<PackPhotos>,
     /// What was given and not read: the path, and why.
     pub skipped: Vec<(PathBuf, String)>,
+    /// Whether [`photos_observed`] stopped because its observer said so.
+    /// What was proved is in the index; the packs after the one being read
+    /// were not read.
+    pub cancelled: bool,
 }
 
 impl PhotosReport {
@@ -212,6 +218,28 @@ pub fn photos(
     sources: &[PathBuf],
     again: bool,
 ) -> Result<PhotosReport, IndexError> {
+    photos_observed(index_path, sources, again, &mut |_| true)
+}
+
+/// [`photos`] that reports and can be stopped.
+///
+/// The observer is asked before each original that needs a row, with the
+/// originals proved so far (how many there are is not known until the
+/// packs are read) and the original's name. When it answers `false`, the
+/// pack being read is finished writing what it proved, in its own
+/// transaction, and the packs after it are not read;
+/// [`PhotosReport::cancelled`] is set. What was proved stays in the index,
+/// as after any stopped run.
+///
+/// # Errors
+///
+/// What [`photos`] returns.
+pub fn photos_observed(
+    index_path: impl AsRef<Path>,
+    sources: &[PathBuf],
+    again: bool,
+    observer: &mut dyn Observe,
+) -> Result<PhotosReport, IndexError> {
     let index_path = index_path.as_ref();
     let Some(index) = Index::open_existing(index_path)? else {
         return Err(IndexError::Io(std::io::Error::other(format!(
@@ -226,14 +254,23 @@ pub fn photos(
         index: index_path.to_path_buf(),
         packs: Vec::new(),
         skipped: Vec::new(),
+        cancelled: false,
     };
+    let (mut proved, mut cancelled) = (0, false);
     for path in &packs {
-        match photos_of_pack(&mut known, path, &index, again) {
-            Ok(pack_report) => report.packs.push(pack_report),
+        match photos_of_pack(&mut known, path, &index, again, observer, &mut proved) {
+            Ok((pack_report, stop)) => {
+                report.packs.push(pack_report);
+                if stop {
+                    cancelled = true;
+                    break;
+                }
+            }
             Err(PackUnread::Skip(reason)) => report.skipped.push((path.clone(), reason)),
             Err(PackUnread::Index(err)) => return Err(err),
         }
     }
+    report.cancelled = cancelled;
     Ok(report)
 }
 
@@ -251,12 +288,40 @@ impl From<IndexError> for PackUnread {
     }
 }
 
-/// Reads one pack and writes what it proved, in one transaction.
+/// The observer state of one pack in [`photos_observed`].
+struct PackWork<'a> {
+    observer: &'a mut dyn Observe,
+    /// Originals proved so far, across packs.
+    proved: &'a mut usize,
+    /// Whether the observer said stop.
+    stop: bool,
+}
+
+/// Reads one pack and writes what it proved, in one transaction. Returns
+/// the pack's report and whether the observer said stop.
 fn photos_of_pack(
     known: &mut HashSet<[u8; 32]>,
     path: &Path,
     index: &Index,
     again: bool,
+    observer: &mut dyn Observe,
+    proved: &mut usize,
+) -> Result<(PackPhotos, bool), PackUnread> {
+    let mut work = PackWork {
+        observer,
+        proved,
+        stop: false,
+    };
+    let pack = photos_of_pack_inner(known, path, index, again, &mut work)?;
+    Ok((pack, work.stop))
+}
+
+fn photos_of_pack_inner(
+    known: &mut HashSet<[u8; 32]>,
+    path: &Path,
+    index: &Index,
+    again: bool,
+    work: &mut PackWork<'_>,
 ) -> Result<PackPhotos, PackUnread> {
     let mut reader = PackReader::open(path).map_err(|err| PackUnread::Skip(err.to_string()))?;
     if reader.header().is_journal() {
@@ -287,6 +352,17 @@ fn photos_of_pack(
                         continue;
                     }
                     let name = crate::names::display_name(&entry);
+                    if !keep_going(
+                        work.observer,
+                        Progress {
+                            done: *work.proved,
+                            total: None,
+                            current: name.clone(),
+                        },
+                    ) {
+                        work.stop = true;
+                        return Ok(pack);
+                    }
                     let original = match crate::thumbs::restored(&mut reader, &entry) {
                         Ok(Some(original)) => original,
                         Ok(None) => {
@@ -311,6 +387,7 @@ fn photos_of_pack(
                         .upsert_photo(&entry.original_blake3, &metadata)
                         .map_err(PackUnread::Index)?;
                     pack.extracted += 1;
+                    *work.proved += 1;
                 }
             }
             Ok(Some(_)) => {}

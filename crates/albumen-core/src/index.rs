@@ -20,6 +20,7 @@ use std::path::{Component, Path, PathBuf};
 use albumen_format::{Entry, FormatError, FrameHeader, FRAME_HEADER_SIZE};
 use rusqlite::{params, Connection, ErrorCode, OptionalExtension};
 
+use crate::progress::{keep_going, Observe, Progress};
 use crate::{CoreError, Item, PackReader};
 
 /// The schema version this code writes and reads. Version 2 added the
@@ -692,6 +693,9 @@ pub struct IndexReport {
     /// Whether the file was there and was not a usable index (another
     /// schema version), so it was started again.
     pub started_over: bool,
+    /// Whether [`rebuild_observed`] stopped because its observer said so.
+    /// The index was not changed: it is the file it was.
+    pub cancelled: bool,
 }
 
 /// How a pack stands against the index.
@@ -925,6 +929,26 @@ pub fn rebuild(
     index_path: impl AsRef<Path>,
     sources: &[PathBuf],
 ) -> Result<IndexReport, IndexError> {
+    rebuild_observed(index_path, sources, &mut |_| true)
+}
+
+/// [`rebuild`] that reports and can be stopped.
+///
+/// The observer is asked before each pack, with the packs read so far
+/// and how many there are. When it answers `false`, the rebuild stops
+/// and **nothing is changed**: the index is written in one transaction,
+/// which is rolled back, so the index is exactly the file it was, and
+/// [`IndexReport::cancelled`] is set. A half-rebuilt index would look
+/// like a library missing packs, which is worse than a stale one.
+///
+/// # Errors
+///
+/// What [`rebuild`] returns.
+pub fn rebuild_observed(
+    index_path: impl AsRef<Path>,
+    sources: &[PathBuf],
+    observer: &mut dyn Observe,
+) -> Result<IndexReport, IndexError> {
     let index_path = index_path.as_ref();
     let packs = packs_in(sources)?;
     let mut started_over = false;
@@ -943,6 +967,7 @@ pub fn rebuild(
         index: index_path.to_path_buf(),
         packs: Vec::new(),
         skipped: Vec::new(),
+        cancelled: false,
         removed: 0,
         started_over,
     };
@@ -956,8 +981,21 @@ pub fn rebuild(
         "INSERT INTO entries (hash, pack_id, frame_offset, payload_length, original_length, codec_id, name, name_encoding)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
     )?;
+    let mut done = 0;
+    let mut cancelled = false;
     for path in &packs {
         let unread = |reason: String| (path.clone(), reason);
+        if !keep_going(
+            observer,
+            Progress {
+                done,
+                total: Some(packs.len()),
+                current: path.display().to_string(),
+            },
+        ) {
+            cancelled = true;
+            break;
+        }
         match read_pack(path) {
             Ok(read) => {
                 let key = path_key(path)?;
@@ -985,13 +1023,24 @@ pub fn rebuild(
                     pending: read.pending,
                     damage: read.damage,
                 });
+                done += 1;
             }
-            Err(PackUnread::Skip(reason)) => report.skipped.push(unread(reason)),
+            Err(PackUnread::Skip(reason)) => {
+                done += 1;
+                report.skipped.push(unread(reason))
+            }
             Err(PackUnread::Index(err)) => return Err(err),
         }
     }
     drop(insert_entry);
     drop(insert_pack);
+    if cancelled {
+        // The transaction is dropped without a commit: rolled back.
+        report.cancelled = true;
+        report.packs.clear();
+        report.skipped.clear();
+        return Ok(report);
+    }
     tx.commit()?;
     report.removed = before
         .iter()
