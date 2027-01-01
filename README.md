@@ -60,7 +60,7 @@ codec, not as a promise about your library.
 | 1     | Benchmarks over a permissive photo corpus        | Working: `albumen-bench` over `albumen-corpus` |
 | 2     | Format specification and CLI (`pack`, `unpack`, `verify`, `recover`, `report`, `journal`, `thumbnails`, `index`) | Working end to end |
 | 3     | Fuzzing and test vectors                        | Working: 26 frozen vectors (`spec/test-vectors/`), a fuzz CI job, and the `replay` target (`fuzz/`) |
-| 4     | Desktop app (Tauri + React)                     | Not started      |
+| 4     | Desktop app (Tauri + React)                     | In progress: designed in ADR 0011, not built yet |
 
 What works today, from the command line:
 

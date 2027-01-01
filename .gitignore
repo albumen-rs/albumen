@@ -9,7 +9,7 @@
 /fuzz/target/
 Cargo.lock.orig
 
-# Desktop app (Phase 3)
+# Desktop app (Phase 4)
 /app/node_modules/
 /app/dist/
 /app/src-tauri/target/
