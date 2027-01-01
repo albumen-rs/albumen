@@ -863,7 +863,7 @@ fn a_sidecar_of_another_pack_is_simply_added_to() {
 /// exactly what the renderer says they are: not decodable.
 #[cfg(feature = "heic")]
 mod heic {
-    use super::*;
+    use albumen_core::render_thumbnail as render;
 
     const HEIF: &[u8] = include_bytes!("fixtures/libheif-rs-test.heif");
     const AVIF: &[u8] = include_bytes!("fixtures/libheif-rs-test_nclx.avif");
