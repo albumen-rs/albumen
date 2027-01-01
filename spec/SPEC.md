@@ -611,7 +611,10 @@ a separate file is in [ADR 0004](../docs/adr/0004-thumbnails-sidecar.md).
 A thumbnail is a WebP image, 256 px on its long edge, shown upright (the
 original's orientation is applied). An original smaller than that is stored
 at its own size. Its quality settings and whether it is lossy are
-unspecified: a thumbnail is never compared with anything.
+unspecified: a thumbnail is never compared with anything. Which formats a
+thumbnail is made from is the renderer's business, not the format's: the
+six `image` formats everywhere, and HEIC, HEIF and AVIF additionally in a
+build with the optional `heic` feature ([ADR 0009](../docs/adr/0009-heic-thumbnails.md)).
 
 The sidecar is untrusted input like a pack. Every length **must** be checked
 against its cap before any memory is allocated for it.
