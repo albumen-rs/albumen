@@ -142,6 +142,7 @@ on every machine.
    fields live in a `photos` table (schema version 2), filled by
    `albumen index photos`, which restores and proves each original
    before reading its headers.
-3. **Default location.** Giving `index.sqlite` a default beside the journal
-   in Documents needs a crate for the OS Documents folder (shared with
-   ADR 0005's open question).
+3. **Default location.** Answered by ADR 0008: with no file named, the
+   index is `index.sqlite` in the library folder; `dirs` 7.0 provides the
+   OS's Documents folder, and `--library DIR` names another folder for
+   one run.
