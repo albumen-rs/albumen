@@ -31,23 +31,30 @@ Albumen does not perform magic. It only ever stores your original bytes, so
 the space it saves comes from better lossless compression of bytes that were
 already compressed.
 
-| File type                  | Typical space saved | Notes                                                       |
+| File type                  | Space saved         | Notes                                                       |
 | -------------------------- | ------------------- | ----------------------------------------------------------- |
-| JPEG                       | ~18–22%             | Lepton. Measured on three photographs (ADR 0003). A JPEG Lepton refuses is kept, stored another way. |
-| PNG                        | 10–30%              | Later. Not implemented yet.                                 |
-| HEIC / HEIF                | ~0%                 | Already efficiently compressed; effectively stored as-is.   |
-| Duplicate photos           | Varies              | Identical files are stored once and deduplicated.           |
-| Everything else            | Varies              | Stored with generic lossless compression, or unchanged.      |
+| JPEG                       | 22.4%               | Lepton, measured over the corpus's 19 photographs (0.15–7 MB, cameras and phones). Lepton accepted all of them; a JPEG it refuses is kept, stored another way. |
+| TIFF                       | 10.8%               | zstd, driven by two large artwork scans in the corpus.      |
+| PNG, GIF, WebP             | Stored as-is        | Already efficiently compressed. A format-aware codec may come later. |
+| HEIC / HEIF                | Stored as-is        | Already efficiently compressed; effectively stored as-is.   |
+| Duplicate photos           | The block is stored once | Identical files share one block: the second file adds only an entry. |
+| Everything else            | Varies              | Stored with zstd when that helps, or unchanged.             |
 
-These figures are **targets, not measurements**. No benchmark has been run.
-They will be replaced by measured numbers from the `bench/` harness before
-any release.
+These figures are **measured**, not targets: one pass of `albumen-bench`
+over the [albumen-corpus](https://github.com/albumen-rs/albumen-corpus) set
+(32 photographs, 152 MB: camera and phone JPEGs, public-domain NASA and
+NOAA imagery, artwork scans), release build, on 2027-01-01. Over the whole
+set, 152.0 MB of originals took 129.6 MB in the packs: **14.7% saved**,
+duplicates counted once. Run it yourself: fetch the corpus with the
+scripts in that repository, then `cargo run --release -p albumen-bench --
+photos`. The corpus is small, so treat the numbers as indicative of the
+codec, not as a promise about your library.
 
 ## Status and roadmap
 
 | Phase | Scope                                            | State            |
 | ----- | ------------------------------------------------ | ---------------- |
-| 1     | Benchmarks over a permissive photo corpus        | Not started      |
+| 1     | Benchmarks over a permissive photo corpus        | Working: `albumen-bench` over `albumen-corpus` |
 | 2     | Format specification and CLI (`pack`, `unpack`, `verify`, `recover`, `report`, `journal`, `thumbnails`, `index`) | Working end to end |
 | 3     | Fuzzing and test vectors                        | Not started      |
 | 4     | Desktop app (Tauri + React)                     | Not started      |

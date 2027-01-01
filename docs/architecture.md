@@ -2,7 +2,8 @@
 
 Albumen keeps photographs safe by keeping the original bytes and treating
 everything else as rebuildable. This document describes the crates and the
-flow of data through them. Status: pre-alpha, most of it is stubs.
+flow of data through them. Status: pre-alpha; the CLI works end to end and
+the desktop app has not started.
 
 ```
              original files
@@ -25,8 +26,8 @@ flow of data through them. Status: pre-alpha, most of it is stubs.
 | `albumen-codecs` | One module per codec. Transforms bytes, knows nothing about packs. | `albumen-format`, `zstd`, `lepton_jpeg`, `thiserror` |
 | `albumen-core`   | Reading and writing packs, then ingest, dedupe, verify, unpack, report, recover, the journal, the thumbnail sidecar beside each pack, and the SQLite index. | `albumen-format`, `albumen-codecs`, `blake3`, `image`, `image-webp`, `rusqlite`, `thiserror` |
 | `albumen-cli`    | `albumen` binary: `pack`, `unpack`, `verify`, `recover`, `report`, `journal`, `thumbnails`, `index`, `version`. | `albumen-core`, `albumen-format`, `clap` |
-| `albumen-bench`  | Benchmark harness (placeholder).                                  | none yet                            |
-| `app/`           | Tauri + React desktop shell (placeholder, Phase 3).               | none yet                            |
+| `albumen-bench`  | Benchmark harness: `albumen-bench <photos-dir>` measures a photo directory the way Albumen runs it, and reports what the README's expectations table states. Not published. | `albumen-core`, `albumen-codecs`, `albumen-format`, `blake3`, `thiserror` |
+| `app/`           | Tauri + React desktop shell (placeholder, Phase 4).               | none yet                            |
 
 Dependencies only point downwards. `albumen-format` must stay free of codec
 code so that reading a container never requires a decoder.
