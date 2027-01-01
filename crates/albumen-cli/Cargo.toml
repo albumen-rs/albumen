@@ -17,6 +17,7 @@ path = "src/main.rs"
 albumen-core.workspace = true
 albumen-format.workspace = true
 clap.workspace = true
+dirs.workspace = true
 
 [dev-dependencies]
 # The tests hash their inputs to name a thumbnail, and read one back.

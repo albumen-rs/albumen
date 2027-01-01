@@ -33,6 +33,11 @@ use clap::{Parser, Subcommand};
     about = "Lossless photo archive (.mva) tool. Pre-alpha: experimental format, always keep your original files."
 )]
 struct Cli {
+    /// The library folder for this run, in place of the default
+    /// (`Albumen` inside the OS's Documents folder, ADR 0008). It decides
+    /// only what is used when a file is not named.
+    #[arg(long, global = true, value_name = "DIR")]
+    library: Option<PathBuf>,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -90,10 +95,10 @@ enum Command {
     /// It lives in one journal file, which cannot be rebuilt and must be
     /// backed up. Every change is made durable before the command returns.
     Journal {
-        /// The journal file, `journal.mva` in the library folder. Created
-        /// on the first change.
+        /// The journal file. With no file named, `journal.mva` in the
+        /// library folder (see --library).
         #[arg(value_name = "JOURNAL")]
-        journal: PathBuf,
+        journal: Option<PathBuf>,
         #[command(subcommand)]
         command: JournalCommand,
     },
@@ -116,13 +121,17 @@ enum Command {
     /// again from the packs, and it holds none of the user's own work. The
     /// packs are never written to.
     Index {
-        /// The index file, `index.sqlite` in the library folder. Created
-        /// by `rebuild`.
+        /// The index file. With no file named, `index.sqlite` in the
+        /// library folder (see --library).
         #[arg(value_name = "INDEX")]
-        index: PathBuf,
+        index: Option<PathBuf>,
         #[command(subcommand)]
         command: IndexCommand,
     },
+    /// Print where the library's files are, and what decided each path:
+    /// the default in Documents, --library, or a file named on the
+    /// command line. Makes nothing.
+    Where,
     /// Print version information.
     Version,
 }
@@ -316,7 +325,7 @@ enum ThumbnailsCommand {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    match cli.command {
+    match &cli.command {
         None | Some(Command::Version) => {
             println!("albumen {}", env!("CARGO_PKG_VERSION"));
             println!(
@@ -324,7 +333,7 @@ fn main() -> ExitCode {
             );
             ExitCode::SUCCESS
         }
-        Some(command) => match run(&command) {
+        Some(command) => match run(&cli, command) {
             Ok(code) => code,
             Err(err) => {
                 eprintln!("albumen: {err}");
@@ -340,7 +349,41 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(command: &Command) -> Result<ExitCode, albumen_core::CoreError> {
+/// The library folder this run resolves to: `--library DIR` when given,
+/// else `Albumen` inside the OS's Documents folder (ADR 0008). The OS
+/// giving no Documents folder is not an error to hide: the command asks
+/// for an explicit path instead.
+fn library_folder(cli: &Cli) -> Result<(PathBuf, String), albumen_core::CoreError> {
+    if let Some(folder) = &cli.library {
+        return Ok((folder.clone(), format!("--library {}", folder.display())));
+    }
+    match dirs::document_dir() {
+        Some(documents) => Ok((
+            documents.join("Albumen"),
+            "the default, Albumen inside your Documents folder".into(),
+        )),
+        None => Err(problem(
+            "the OS gives no Documents folder, so there is no default library folder. Name the file explicitly, or pass --library DIR.".into(),
+        )),
+    }
+}
+
+/// The file to use for a journal or index command: the one named on the
+/// command line, or the library folder's. Returns the path and what
+/// decided it.
+fn resolve(
+    cli: &Cli,
+    given: &Option<PathBuf>,
+    file_name: &str,
+) -> Result<(PathBuf, String), albumen_core::CoreError> {
+    if let Some(path) = given {
+        return Ok((path.clone(), "named on the command line".into()));
+    }
+    let (folder, source) = library_folder(cli)?;
+    Ok((folder.join(file_name), format!("{source} ({file_name})")))
+}
+
+fn run(cli: &Cli, command: &Command) -> Result<ExitCode, albumen_core::CoreError> {
     match command {
         Command::Pack {
             pack,
@@ -363,9 +406,16 @@ fn run(command: &Command) -> Result<ExitCode, albumen_core::CoreError> {
                 ExitCode::FAILURE
             })
         }
-        Command::Journal { journal, command } => run_journal(journal, command),
+        Command::Journal { journal, command } => {
+            let (journal, _) = resolve(cli, journal, "journal.mva")?;
+            run_journal(&journal, command)
+        }
         Command::Thumbnails { pack, command } => run_thumbnails(pack, command),
-        Command::Index { index, command } => run_index(index, command),
+        Command::Index { index, command } => {
+            let (index, _) = resolve(cli, index, "index.sqlite")?;
+            run_index(&index, command)
+        }
+        Command::Where => run_where(cli),
         Command::Version => Ok(ExitCode::SUCCESS),
     }
 }
@@ -861,6 +911,24 @@ fn codec_name(id: u8) -> String {
         Some(albumen_format::CodecId::Lepton) => "Lepton".into(),
         None => format!("unknown ({id})"),
     }
+}
+
+/// Prints the paths the library resolves to, and what decided each. A
+/// read-only command: it makes nothing, even when the folder is not
+/// there yet.
+fn run_where(cli: &Cli) -> Result<ExitCode, albumen_core::CoreError> {
+    let (folder, source) = library_folder(cli)?;
+    println!("library: {} ({})", folder.display(), source);
+    println!(
+        "journal: {} (holds your albums, favorites, tags and captions; it cannot be rebuilt: back it up)",
+        folder.join("journal.mva").display()
+    );
+    println!(
+        "index:   {} (a cache of the packs; delete it and rebuild)",
+        folder.join("index.sqlite").display()
+    );
+    println!("Packs are wherever you put them; they are always named on the command line.");
+    Ok(ExitCode::SUCCESS)
 }
 
 fn run_journal(

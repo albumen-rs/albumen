@@ -1,6 +1,6 @@
 # ADR 0008: The library's default location, and how the tools find it
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2027-01-01
 
 ## Context
@@ -15,10 +15,14 @@ scatter: nothing stops a journal in one folder and an index in another.
 
 ## Decision
 
-1. **Crate: `dirs` 7.0** (MIT OR Apache-2.0; its one dependency
-   `dirs-sys` is from the same project under the same licence). It reads
-   the OS's Documents folder on all three platforms; no new licence
-   policy is needed.
+1. **Crate: `dirs` 7.0** (MIT OR Apache-2.0; its dependency `dirs-sys`
+   is too, but one crate further down, `option-ext` 0.2.0, is **MPL-2.0**.
+   MPL is weak, file-level copyleft, and was accepted for dependency use
+   only: the project's own code stays MIT OR Apache-2.0, and none of the
+   MPL file is modified. There is no unsafe-free alternative — this
+   workspace forbids unsafe code, and reading the OS's Documents folder
+   needs the OS's API. The allow-list records the decision). The crate
+   reads the Documents folder on all three platforms.
 2. **The default library folder is `Documents/Albumen`**, as
    `dirs::document_dir()` names it on that machine. If the OS gives no
    Documents folder — rare, but possible with redirected profiles —

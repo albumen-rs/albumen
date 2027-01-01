@@ -26,6 +26,8 @@ albumen-core = { path = "crates/albumen-core" }
 
 blake3 = "1.8"
 clap = { version = "4.6", features = ["derive"] }
+# The OS Documents folder for the library's defaults (ADR 0008).
+dirs = "7.0"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp", "bmp", "tiff"] }
 image-webp = "0.2"
 lepton_jpeg = "0.5.9"
