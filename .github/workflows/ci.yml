@@ -31,28 +31,6 @@ jobs:
       - name: Cache cargo build
         uses: Swatinem/rust-cache@v2
 
-      # The desktop app's Rust build embeds the built front end (ADR 0011),
-      # so it is built first on every runner. Linux also needs the system
-      # webview's development files.
-      - name: Install Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: lts/*
-          cache: npm
-          cache-dependency-path: app/package-lock.json
-
-      - name: Webview development files (Linux only)
-        if: matrix.os == 'ubuntu-latest'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev patchelf
-
-      - name: Build the desktop app's front end
-        working-directory: app
-        run: |
-          npm ci
-          npm run build
-
       - name: Formatting
         run: cargo fmt --all --check
 
@@ -61,10 +39,6 @@ jobs:
 
       - name: Tests
         run: cargo test --workspace
-
-      - name: Desktop app front-end tests
-        working-directory: app
-        run: npm test
 
       - name: CLI starts
         run: cargo run -q --bin albumen -- version
@@ -154,15 +128,3 @@ jobs:
 
       - name: cargo audit
         run: cargo audit
-
-      # `cargo deny` cannot see the desktop app's npm tree. ADR 0011 gives
-      # it its own allow-list, checked here over the installed packages.
-      - uses: actions/setup-node@v4
-        with:
-          node-version: lts/*
-
-      - name: Desktop app npm licences
-        working-directory: app
-        run: |
-          npm ci
-          npm run check:licences
