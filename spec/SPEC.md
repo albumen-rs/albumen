@@ -851,6 +851,11 @@ disk that is not always attached: every change writes to it. The application
 **must** show where the journal is and that it **must be backed up**, and
 **must** make copying it easy.
 
+The desktop app keeps one more file there, `sources.txt` (ADR 0011): the
+packs and pack folders it shows, one path per line. It is the app's own
+state, not part of the format: the command-line tools ignore it, and
+deleting it loses no photograph and no user data.
+
 ### The file
 
 The journal is a `.mva` file in every respect (sections 4 and 5): the same

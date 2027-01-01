@@ -3,7 +3,7 @@
 Albumen keeps photographs safe by keeping the original bytes and treating
 everything else as rebuildable. This document describes the crates and the
 flow of data through them. Status: pre-alpha; the CLI works end to end and
-the desktop app has not started.
+the desktop app has a design (ADR 0011) and no code yet.
 
 ```
              original files
@@ -27,7 +27,7 @@ the desktop app has not started.
 | `albumen-core`   | Reading and writing packs, then ingest, dedupe, verify, unpack, report, recover, the journal, the thumbnail sidecar beside each pack, and the SQLite index. | `albumen-format`, `albumen-codecs`, `blake3`, `image`, `image-webp`, `rusqlite`, `thiserror` |
 | `albumen-cli`    | `albumen` binary: `pack`, `unpack`, `verify`, `recover`, `report`, `journal`, `thumbnails`, `index`, `version`. | `albumen-core`, `albumen-format`, `clap` |
 | `albumen-bench`  | Benchmark harness: `albumen-bench <photos-dir>` measures a photo directory the way Albumen runs it, and reports what the README's expectations table states. Not published. | `albumen-core`, `albumen-codecs`, `albumen-format`, `blake3`, `thiserror` |
-| `app/`           | Tauri + React desktop shell (placeholder, Phase 4).               | none yet                            |
+| `app/`           | Tauri + React desktop app (Phase 4, designed in ADR 0011, not built yet). It calls `albumen-core` directly and does no file access from JavaScript. | planned: `albumen-core`, `tauri`, `tauri-plugin-dialog`, npm packages checked by their own licence gate |
 
 Dependencies only point downwards. `albumen-format` must stay free of codec
 code so that reading a container never requires a decoder.
@@ -78,7 +78,10 @@ allocation sizes without a bound.
 
 `cargo build`, `cargo test --workspace`, `cargo fmt --check`,
 `cargo clippy --workspace --all-targets -- -D warnings`, `cargo deny check`,
-and `cargo audit`. CI runs all of them on Linux, Windows, and macOS.
+and `cargo audit`. CI runs all of them on Linux, Windows, and macOS. The
+desktop app's npm tree is outside `cargo deny`'s sight, so CI also checks
+its licences against the list in ADR 0011 (MIT, Apache-2.0, BSD-2-Clause,
+BSD-3-Clause, ISC, 0BSD).
 
 ## References
 
