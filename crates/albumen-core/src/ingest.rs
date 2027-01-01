@@ -36,6 +36,7 @@ use albumen_format::{
 };
 
 use crate::names::path_to_name;
+use crate::progress::{keep_going, Observe, Progress};
 use crate::{CoreError, PackReader, PackWriter};
 
 /// The zstd level used when zstd is the codec. Stored as the block's params.
@@ -114,6 +115,9 @@ pub struct IngestReport {
     pub packs: Vec<PackReport>,
     /// Files that were not added.
     pub skipped: Vec<Skipped>,
+    /// Whether [`ingest_observed`] stopped because its observer said so.
+    /// What was stored by then is committed; the rest was not taken.
+    pub cancelled: bool,
 }
 
 /// What an existing entry contributes to dedupe: where its block is.
@@ -269,9 +273,30 @@ pub fn ingest(
     items: &[IngestItem],
     options: IngestOptions,
 ) -> Result<IngestReport, CoreError> {
+    ingest_observed(pack, items, options, &mut |_| true)
+}
+
+/// [`ingest`] that reports and can be stopped.
+///
+/// The observer is asked before each item, with the items finished so
+/// far, how many there are, and the name of the one about to be stored.
+/// When it answers `false`, nothing more is taken: the item that was last
+/// finished stays committed, the pack is closed as an ingest always
+/// closes it, and [`IngestReport::cancelled`] is set. The items not taken
+/// are neither stored nor reported as skipped.
+///
+/// # Errors
+///
+/// What [`ingest`] returns.
+pub fn ingest_observed(
+    pack: &Path,
+    items: &[IngestItem],
+    options: IngestOptions,
+    observer: &mut dyn Observe,
+) -> Result<IngestReport, CoreError> {
     let mut session = Session::start(pack, options.target_bytes)?;
-    session.add(items)?;
-    session.finish()
+    let cancelled = session.add(items, observer)?;
+    session.finish(cancelled)
 }
 
 /// One ingest, on the pack it is writing now.
@@ -321,9 +346,21 @@ impl<'a> Session<'a> {
         })
     }
 
-    fn add(&mut self, items: &[IngestItem]) -> Result<(), CoreError> {
-        for item in items {
+    /// Adds the items until they are done, a write fails, or the observer
+    /// says stop. Returns whether the observer said stop.
+    fn add(&mut self, items: &[IngestItem], observer: &mut dyn Observe) -> Result<bool, CoreError> {
+        for (done, item) in items.iter().enumerate() {
             let name = item.stored_as.to_string_lossy().into_owned();
+            if !keep_going(
+                observer,
+                Progress {
+                    done,
+                    total: Some(items.len()),
+                    current: name.clone(),
+                },
+            ) {
+                return Ok(true);
+            }
             if is_pack_in_sequence(self.first, &item.source) {
                 self.skip(
                     name,
@@ -417,7 +454,7 @@ impl<'a> Session<'a> {
             self.wrote_here = true;
             self.commit_if_needed()?;
         }
-        Ok(())
+        Ok(false)
     }
 
     /// Writes the block and the entry of an original that is ready. Returns
@@ -521,7 +558,7 @@ impl<'a> Session<'a> {
         self.skipped.push(Skipped { name, reason });
     }
 
-    fn finish(mut self) -> Result<IngestReport, CoreError> {
+    fn finish(mut self, cancelled: bool) -> Result<IngestReport, CoreError> {
         if self.writer.pending_entries() > 0 {
             self.writer.commit()?;
         }
@@ -529,6 +566,7 @@ impl<'a> Session<'a> {
         Ok(IngestReport {
             packs: self.packs,
             skipped: self.skipped,
+            cancelled,
         })
     }
 }

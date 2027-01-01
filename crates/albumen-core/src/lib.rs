@@ -24,6 +24,7 @@ pub mod journal;
 pub mod library;
 pub mod metadata;
 pub mod names;
+pub mod progress;
 pub mod reader;
 pub mod recover;
 pub mod sync;
@@ -32,28 +33,30 @@ pub mod verify;
 pub mod writer;
 
 pub use index::{
-    packs_in, rebuild as rebuild_index, status as index_status, DatedFilter, Index, IndexError,
-    IndexReport, IndexedEntry, IndexedPack, PackIndexed, PackState, PackStatus, StatusReport,
-    SCHEMA_VERSION,
+    packs_in, rebuild as rebuild_index, rebuild_observed as rebuild_index_observed,
+    status as index_status, DatedFilter, Index, IndexError, IndexReport, IndexedEntry, IndexedPack,
+    PackIndexed, PackState, PackStatus, StatusReport, SCHEMA_VERSION,
 };
 pub use ingest::{
-    collect, ingest, is_pack_in_sequence, IngestItem, IngestOptions, IngestReport, PackReport,
-    Skipped,
+    collect, ingest, ingest_observed, is_pack_in_sequence, IngestItem, IngestOptions, IngestReport,
+    PackReport, Skipped,
 };
 pub use journal::{
     compact_journal, copy_journal, export_text, read_journal, read_journal_from, Journal,
     JournalCompacted, JournalContents, UserState,
 };
 pub use metadata::{
-    extract as extract_photo_metadata, photos as index_photos, PackPhotos, PhotoMetadata,
-    PhotosReport,
+    extract as extract_photo_metadata, photos as index_photos,
+    photos_observed as index_photos_observed, PackPhotos, PhotoMetadata, PhotosReport,
 };
 pub use names::NameError;
+pub use progress::{Observe, Progress};
 pub use reader::{Frame, Item, PackReader};
 pub use recover::{recover, RecoverOptions, RecoverReport, Recovered};
 pub use thumbs::{
-    rebuild as rebuild_thumbnails, render as render_thumbnail, sidecar_path, Compact, Storage,
-    ThumbStore, ThumbnailError, ThumbnailReport, THUMBNAIL_EDGE, THUMBNAIL_QUALITY,
+    rebuild as rebuild_thumbnails, rebuild_observed as rebuild_thumbnails_observed,
+    render as render_thumbnail, sidecar_path, Compact, Storage, ThumbStore, ThumbnailError,
+    ThumbnailReport, THUMBNAIL_EDGE, THUMBNAIL_QUALITY,
 };
 pub use verify::{
     report, restore_original, unpack, verify, UnpackReport, VerifyEntry, VerifyReport,
