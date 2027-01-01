@@ -236,13 +236,21 @@ mod tests {
         .expect("write the sources");
 
         let seen = overview(Some(&dir.0)).expect("an overview");
-        let paths: Vec<&str> = seen.packs.iter().map(|pack| pack.path.as_str()).collect();
-        assert_eq!(
-            paths,
-            [
-                text(&inner.join("a.mva")).as_str(),
-                text(&inner.join("b.mva")).as_str()
-            ]
+        // The index names a pack by its canonical path, which may spell
+        // the temp folder differently (`RUNNER~1` on GitHub's Windows
+        // runner, `/private/var` on macOS), so compare file names.
+        let names: Vec<&str> = seen
+            .packs
+            .iter()
+            .map(|pack| pack.path.rsplit(['\\', '/']).next().unwrap_or(""))
+            .collect();
+        assert_eq!(names, ["a.mva", "b.mva"]);
+        assert!(
+            seen.packs
+                .iter()
+                .all(|pack| std::path::Path::new(&pack.path).is_file()),
+            "each pack is named as it is on disk: {:?}",
+            seen.packs
         );
         assert!(seen.packs.iter().all(|pack| pack.state == "not indexed"));
         assert_eq!(seen.not_current, 2);
