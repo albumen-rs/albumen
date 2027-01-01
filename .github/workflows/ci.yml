@@ -73,6 +73,40 @@ jobs:
       - name: Tests with the feature
         run: cargo test -p albumen-core --features heic
 
+  fuzz-replay:
+    # SPEC 12: "The replay function is fuzzed with the same oracle." A
+    # short run on every push catches regressions; longer runs are manual
+    # (see fuzz/README.md). The harness needs nightly and carries its own
+    # lockfile and licence config, which is why fuzz/ is excluded from the
+    # workspace and from the root deny.toml policy. The seeds are the
+    # frozen conformance vectors, never real photographs.
+    name: fuzz replay
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install nightly Rust
+        uses: dtolnay/rust-toolchain@nightly
+
+      - name: Cache cargo build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+            fuzz
+
+      - name: Install cargo-fuzz
+        run: cargo install cargo-fuzz --locked
+
+      - name: Fuzz replay for 90 seconds
+        working-directory: fuzz
+        # libFuzzer needs the first corpus directory to exist; the vectors
+        # are the seeds, discovered units go into the (git-ignored) corpus.
+        run: |
+          mkdir -p fuzz/corpus/replay
+          cargo +nightly fuzz run replay fuzz/corpus/replay ../spec/test-vectors -- -max_total_time=90 -print_final_stats=1
+
   supply-chain:
     name: cargo deny and cargo audit
     runs-on: ubuntu-latest
