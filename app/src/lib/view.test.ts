@@ -64,3 +64,92 @@ describe("byName", () => {
     expect(input[0].path).toBe("/z/c.mva");
   });
 });
+
+import type { Photo, Refreshed, Step } from "./bridge";
+import { byMonth, dateLabel, mime, monthTitle, refreshLabel, search, sizeLabel, stepText } from "./view";
+
+const photo = (name: string, takenAt: string | null, pack = "/p/a.mva"): Photo => ({
+  hash: name,
+  name,
+  pack,
+  frame_offset: 0,
+  size: 0,
+  taken_at: takenAt,
+  width: null,
+  height: null,
+  favorite: false,
+});
+
+describe("search", () => {
+  it("ignores case and outer space, and passes everything through when empty", () => {
+    const photos = [photo("Paris 1.jpg", null), photo("london.jpg", null)];
+    expect(search(photos, "  paris ").map((p) => p.name)).toEqual(["Paris 1.jpg"]);
+    expect(search(photos, "")).toBe(photos);
+  });
+});
+
+describe("byMonth", () => {
+  it("groups neighbours with the same month, undated last under one heading", () => {
+    const sections = byMonth([
+      photo("a.jpg", "2023-12-31 23:00:00"),
+      photo("b.jpg", "2024-05-01 10:00:00"),
+      photo("c.jpg", "2024-05-09 10:00:00"),
+      photo("d.jpg", null),
+      photo("e.jpg", null),
+    ]);
+    expect(sections.map((s) => s.title)).toEqual(["December 2023", "May 2024", "No date"]);
+    expect(sections[1].photos.map((p) => p.name)).toEqual(["b.jpg", "c.jpg"]);
+  });
+});
+
+describe("labels", () => {
+  it("names months and dates", () => {
+    expect(monthTitle("2024-05-01 10:00:00")).toBe("May 2024");
+    expect(dateLabel("2024-05-01 10:00:00")).toBe("1 May 2024, 10:00");
+    expect(dateLabel(null)).toBe("No date");
+  });
+
+  it("sizes", () => {
+    expect(sizeLabel(512)).toBe("512 B");
+    expect(sizeLabel(7_000_000)).toBe("6.7 MB");
+    expect(sizeLabel(22_000_000)).toBe("21 MB");
+    expect(sizeLabel(3_000_000_000)).toBe("2.8 GB");
+  });
+
+  it("mime types follow the extension", () => {
+    expect(mime("A.JPG")).toBe("image/jpeg");
+    expect(mime("a.heic")).toBe("application/octet-stream");
+    expect(mime("noext")).toBe("application/octet-stream");
+  });
+});
+
+describe("a refresh's words", () => {
+  const step = (phase: Step["phase"], done: number, total: number | null): Step => ({
+    phase,
+    done,
+    total,
+    current: "x".repeat(60),
+  });
+
+  it("says where it is", () => {
+    expect(stepText(step("thumbnails", 3, 10))).toMatch(/^Thumbnails: 3 of 10 · x+…$/);
+    expect(stepText(step("metadata", 4, null))).toMatch(/^Details: 4 · /);
+  });
+
+  it("says what it did, and when it was stopped", () => {
+    const done: Refreshed = {
+      cancelled: false,
+      packs: 2,
+      entries: 5,
+      thumbnails_made: 4,
+      metadata_read: 4,
+      skipped: [],
+      not_images: 1,
+      failed: [],
+    };
+    expect(refreshLabel(done)).toBe(
+      "5 entries indexed over 2 packs; 4 thumbnails made; details read for 4 photographs. 1 entries are not images, so they have no thumbnail.",
+    );
+    expect(refreshLabel({ ...done, cancelled: true })).toMatch(/^Stopped\. /);
+  });
+});

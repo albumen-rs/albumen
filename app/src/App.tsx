@@ -1,106 +1,265 @@
-import { useEffect, useState } from "react";
-import { addSource, overview, pickPackOrFolder, type Overview } from "./lib/bridge";
-import { byName, fileName, stateLabel, summary } from "./lib/view";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  addSource,
+  cancelRunning,
+  overview,
+  photos as fetchPhotos,
+  pickPackOrFolder,
+  refresh,
+  type Overview,
+  type Photo,
+  type Step,
+} from "./lib/bridge";
+import {
+  byMonth,
+  byName,
+  fileName,
+  refreshLabel,
+  search,
+  stateLabel,
+  stepText,
+  summary,
+} from "./lib/view";
+import { Grid, PhotoView } from "./components/Gallery";
 import "./App.css";
+
+interface Job {
+  step: Step | null;
+}
 
 export default function App() {
   const [view, setView] = useState<Overview | null>(null);
+  const [all, setAll] = useState<Photo[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [job, setJob] = useState<Job | null>(null);
+  const [query, setQuery] = useState("");
+  const [openAt, setOpenAt] = useState<number | null>(null);
+  const [details, setDetails] = useState(false);
+  const [journalWarning, setJournalWarning] = useState<string | null>(null);
 
-  async function load() {
+  const load = useCallback(async () => {
     setError(null);
     try {
-      setView(await overview(null));
+      const [held, gallery] = await Promise.all([overview(null), fetchPhotos()]);
+      setView(held);
+      setAll(gallery.photos);
+      setJournalWarning(gallery.warning);
     } catch (err) {
       setView(null);
       setError(String(err));
     }
-  }
+  }, []);
 
   useEffect(() => {
     void load();
-  }, []);
+  }, [load]);
 
   async function add() {
     const picked = await pickPackOrFolder();
     if (picked === null) return;
-    setBusy(true);
-    setError(null);
     try {
       setView(await addSource(picked, null));
+      setNotice("Pack added. Build the index and thumbnails to see its photographs.");
     } catch (err) {
       setError(String(err));
-    } finally {
-      setBusy(false);
     }
   }
 
+  async function update() {
+    setJob({ step: null });
+    setNotice(null);
+    try {
+      const done = await refresh((step) => setJob({ step }));
+      setNotice(refreshLabel(done));
+      await load();
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setJob(null);
+    }
+  }
+
+  const shown = useMemo(() => (all === null ? [] : search(all, query)), [all, query]);
+  const sections = useMemo(() => byMonth(shown), [shown]);
+
+  const close = useCallback(() => setOpenAt(null), []);
+  const open = useCallback((photo: Photo) => {
+    setOpenAt(shown.findIndex((p) => p === photo));
+  }, [shown]);
+
+  if (view === null) {
+    return (
+      <main className="app">
+        {error === null ? <p className="loading">Reading the library…</p> : <p className="error">{error}</p>}
+      </main>
+    );
+  }
+
+  const running = job !== null;
+  const needsBuild =
+    view.packs.length > 0 && (view.not_current > 0 || all === null || all.length === 0);
+
   return (
-    <main className="app">
-      <header className="top">
-        <h1>Albumen</h1>
-        <button type="button" onClick={() => void add()} disabled={busy}>
-          {busy ? "Adding…" : "Add a pack or folder…"}
+    <div className="app">
+      <header className="toolbar">
+        <div className="brand">Albumen</div>
+        {all !== null && all.length > 0 && (
+          <input
+            className="search"
+            type="search"
+            value={query}
+            placeholder="Search by file name"
+            onChange={(event) => setQuery(event.target.value)}
+            aria-label="Search by file name"
+          />
+        )}
+        <div className="spacer" />
+        <button type="button" className="ghost" onClick={() => void add()} disabled={running}>
+          Add packs…
+        </button>
+        {view.packs.length > 0 && (
+          <button
+            type="button"
+            className={needsBuild ? "primary" : "ghost"}
+            onClick={() => void update()}
+            disabled={running}
+            title="Brings the index, thumbnails and photo details up to date"
+          >
+            {needsBuild ? "Build index and thumbnails" : "Update"}
+          </button>
+        )}
+        <button
+          type="button"
+          className={details ? "" : "ghost"}
+          onClick={() => setDetails(!details)}
+          aria-expanded={details}
+        >
+          Library
         </button>
       </header>
 
-      {error !== null && <p className="error">{error}</p>}
-      {view === null && error === null && <p>Reading the library…</p>}
-
-      {view !== null && (
-        <>
-          <section className="body">
-            <p className="summary">{summary(view)}</p>
-            <h2>Packs</h2>
-            <table>
-              <thead>
-                <tr>
-                  <th>Pack</th>
-                  <th>Index</th>
-                </tr>
-              </thead>
-              <tbody>
-                {byName(view.packs).map((pack) => (
-                  <tr key={pack.path} className={`pack ${pack.state.replace(" ", "-")}`}>
-                    <td title={pack.path}>{fileName(pack.path)}</td>
-                    <td>{stateLabel(pack)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-
-            <h2>Sources</h2>
-            {view.sources.length === 0 && (
-              <p className="hint">
-                The app shows the packs in <code>{fileName(view.sources_file)}</code>. Add one with
-                the button above; it is a plain text file you can also edit by hand.
-              </p>
-            )}
-            <ul className="sources">
-              {view.sources.map((source) => (
-                <li key={source.path} className={source.problem === null ? "" : "problem"}>
-                  <span title={source.path}>{source.path}</span>
-                  {source.problem !== null && <em>{source.problem}</em>}
-                </li>
-              ))}
-            </ul>
-          </section>
-
-          <footer className="status">
-            <div>
-              <strong>Library</strong> {view.library} <span className="dim">({view.origin})</span>
-            </div>
-            <div>
-              <strong>Journal</strong> {view.journal}
-              <span className="warn"> holds your albums, favorites, tags and captions; it cannot be rebuilt: back it up</span>
-            </div>
-            <div>
-              <strong>Index</strong> {view.index} <span className="dim">(a cache of the packs; delete it and rebuild)</span>
-            </div>
-          </footer>
-        </>
+      {running && (
+        <div className="progress" role="status">
+          <span>{job.step === null ? "Starting…" : stepText(job.step)}</span>
+          <button type="button" className="ghost" onClick={() => void cancelRunning()}>
+            Cancel
+          </button>
+        </div>
       )}
-    </main>
+      {error !== null && <p className="error">{error}</p>}
+      {journalWarning !== null && (
+        <p className="error">
+          The journal: {journalWarning}
+        </p>
+      )}
+      {notice !== null && !running && <p className="notice">{notice}</p>}
+
+      {details && (
+        <section className="details">
+          <h2>Summary</h2>
+          <p>{summary(view)}</p>
+          <h2>Packs</h2>
+          <table>
+            <thead>
+              <tr>
+                <th>Pack</th>
+                <th>Index</th>
+              </tr>
+            </thead>
+            <tbody>
+              {byName(view.packs).map((pack) => (
+                <tr key={pack.path} className={`pack ${pack.state.replace(" ", "-")}`}>
+                  <td title={pack.path}>{fileName(pack.path)}</td>
+                  <td>{stateLabel(pack)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <h2>Sources</h2>
+          <p className="hint">
+            The app shows the packs in <code>{fileName(view.sources_file)}</code>, one path per
+            line. You can edit it by hand.
+          </p>
+          <ul className="sources">
+            {view.sources.map((source) => (
+              <li key={source.path} className={source.problem === null ? "" : "problem"}>
+                <span title={source.path}>{source.path}</span>
+                {source.problem !== null && <em>{source.problem}</em>}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      <main className="content">
+        {view.sources.length === 0 && (
+          <div className="empty">
+            <h1>Your photographs, kept exactly as they are</h1>
+            <p>
+              Albumen keeps photographs in <code>.mva</code> packs and shows them here. This
+              library shows no pack yet.
+            </p>
+            <button type="button" className="primary" onClick={() => void add()} disabled={running}>
+              Add a pack or folder…
+            </button>
+            <p className="hint">
+              Packs are made from the command line for now: <code>albumen pack photos.mva</code>{" "}
+              <em>a folder of photographs</em>.
+            </p>
+          </div>
+        )}
+
+        {view.sources.length > 0 && all !== null && all.length === 0 && !running && (
+          <div className="empty">
+            <h1>No photographs to show yet</h1>
+            <p>{summary(view)}</p>
+            <button type="button" className="primary" onClick={() => void update()}>
+              Build index and thumbnails
+            </button>
+          </div>
+        )}
+
+        {all !== null && all.length > 0 && shown.length === 0 && (
+          <div className="empty">
+            <h1>Nothing matches “{query}”</h1>
+            <p>No file name holds that text.</p>
+          </div>
+        )}
+
+        {shown.length > 0 && (
+          <>
+            <div className="content-head">
+              <span>
+                {shown.length === all?.length
+                  ? `${shown.length} photographs`
+                  : `${shown.length} of ${all?.length} photographs`}
+              </span>
+              {needsBuild && !running && (
+                <span className="warn">Some packs changed since the last index. </span>
+              )}
+            </div>
+            <Grid sections={sections} onOpen={open} />
+          </>
+        )}
+      </main>
+
+      <footer className="status">
+        <div>
+          <strong>Library</strong> {view.library} <span className="dim">({view.origin})</span>
+        </div>
+        <div>
+          <strong>Journal</strong> {view.journal}
+          <span className="warn">
+            {" "}
+            holds your albums, favorites, tags and captions; it cannot be rebuilt: back it up
+          </span>
+        </div>
+      </footer>
+
+      {openAt !== null && openAt >= 0 && (
+        <PhotoView photos={shown} at={openAt} onClose={close} onMove={setOpenAt} />
+      )}
+    </div>
   );
 }

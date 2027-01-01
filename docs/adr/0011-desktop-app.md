@@ -1,6 +1,6 @@
 # ADR 0011: The desktop app: Tauri over albumen-core, and what it may depend on
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2027-01-01
 
 ## Context
@@ -124,11 +124,39 @@ Three things stand between that and a window:
   thumbnails (WebKit has decoded WebP since Safari 14); only Windows is
   tested locally.
 
+## What the implementation chose
+
+- **Raw bytes over IPC are fast enough (decision 5), measured.** The
+  gallery's first screen was run in a release build on Windows over a
+  library of 545 photographs: a 21.9 MB PNG (5609 × 3597, stored as-is)
+  was restored, proved against its hash and shown in 0.34 s; a 6.0 MB and
+  a 5.1 MB Lepton JPEG in 0.23 s and 0.32 s. The asset-protocol fallback
+  is not needed. Thumbnails cross the same way: a command returning plain
+  `Vec<u8>` sends a JSON list of numbers, so the thumbnail command returns
+  a raw response, empty when there is none.
+- **A grid of 545 tiles loads its thumbnails as they come near the
+  viewport** (one pack of 500 among them). After a jump from the top to
+  the end, every visible tile had its thumbnail by the time a capture
+  landed about a second later. That is evidence that it keeps up, not a
+  frame-rate measurement.
+- **One action brings the caches up to date** ("Build index and
+  thumbnails"): the index, then each pack's thumbnails, then the
+  metadata, as one job with a Cancel. It is the same pipeline an import
+  will run.
+- **A journal that is not there yet means no favorites yet.** A new
+  library has no journal; the gallery must still open. A journal that is
+  there and cannot be read is a warning above the grid.
+- **An EXIF date of all zeros is no date.** One corpus photograph carried
+  `0000:00:00 00:00:00` and made a section titled "0000-00-00 00:00:00";
+  core now refuses a zero date (with a fixture), so the CLI is fixed too.
+- **The grid's search filters file names in the window**, ignoring case,
+  over the list already in memory. The index's exact-byte search is not
+  used for it.
+
 ## Still open
 
-1. Whether raw bytes over IPC are fast enough for the largest originals
-   (decision 5); measured when the scaffold exists.
-2. Whether the first version imports from inside the app or only browses
+1. Whether the first version imports from inside the app or only browses
    and organises. Planned: import, browse and organise, with verify,
    unpack and recover staying on the command line for now.
-3. Installers, signing and updates (decision 12).
+2. Installers, signing and updates (decision 12).
+3. An icon: the app still carries the Tauri template's.

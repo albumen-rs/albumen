@@ -3,6 +3,7 @@
 // are the whole contract (ADR 0011).
 
 import { invoke } from "@tauri-apps/api/core";
+import { Channel } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 
 /** One line of the sources list. */
@@ -18,7 +19,7 @@ export interface PackLine {
   entries: number | null;
 }
 
-/** What the library holds: the first screen's answer. */
+/** What the library holds. */
 export interface Overview {
   library: string;
   origin: string;
@@ -32,6 +33,39 @@ export interface Overview {
   not_current: number;
 }
 
+/** One photograph as the grid shows it. */
+export interface Photo {
+  hash: string;
+  name: string;
+  pack: string;
+  frame_offset: number;
+  size: number;
+  taken_at: string | null;
+  width: number | null;
+  height: number | null;
+  favorite: boolean;
+}
+
+/** One step of a refresh, as Rust reports it. */
+export interface Step {
+  phase: "index" | "thumbnails" | "metadata";
+  done: number;
+  total: number | null;
+  current: string;
+}
+
+/** What a refresh did. */
+export interface Refreshed {
+  cancelled: boolean;
+  packs: number;
+  entries: number;
+  thumbnails_made: number;
+  metadata_read: number;
+  skipped: [string, string][];
+  not_images: number;
+  failed: [string, string][];
+}
+
 /** Asks Rust what the library holds. No library named means the default. */
 export function overview(library: string | null): Promise<Overview> {
   return invoke<Overview>("library_overview", { library });
@@ -40,6 +74,41 @@ export function overview(library: string | null): Promise<Overview> {
 /** Adds a pack or a folder of packs to the sources list. */
 export function addSource(path: string, library: string | null): Promise<Overview> {
   return invoke<Overview>("add_source", { path, library });
+}
+
+/** The gallery: the photographs in the grid's order, and a warning when
+ *  the journal could not be read. */
+export interface Gallery {
+  photos: Photo[];
+  warning: string | null;
+}
+
+/** Every photograph the library holds, in the grid's order. */
+export function photos(): Promise<Gallery> {
+  return invoke<Gallery>("photos", { library: null });
+}
+
+/** A thumbnail's WebP bytes, or null when there is no thumbnail yet. */
+export async function thumbnail(pack: string, hash: string): Promise<ArrayBuffer | null> {
+  const bytes = await invoke<ArrayBuffer>("thumbnail", { pack, hash });
+  return bytes.byteLength === 0 ? null : bytes;
+}
+
+/** An original's bytes, restored and proved. */
+export function original(pack: string, frameOffset: number): Promise<ArrayBuffer> {
+  return invoke<ArrayBuffer>("original", { pack, frameOffset });
+}
+
+/** Runs a refresh now; `onStep` hears about each unit of work. */
+export function refresh(onStep: (step: Step) => void): Promise<Refreshed> {
+  const channel = new Channel<Step>();
+  channel.onmessage = onStep;
+  return invoke<Refreshed>("refresh_library", { library: null, onStep: channel });
+}
+
+/** Asks the running refresh to stop at its next unit of work. */
+export function cancelRunning(): Promise<boolean> {
+  return invoke<boolean>("cancel_running");
 }
 
 /** Lets the user pick a folder or a file; null if they cancel. */

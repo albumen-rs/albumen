@@ -2,16 +2,43 @@
 // or written from JavaScript (ADR 0011).
 #![forbid(unsafe_code)]
 
+pub mod gallery;
 pub mod jobs;
 pub mod library;
 pub mod sources;
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
+use albumen_core::library::{INDEX_FILE, JOURNAL_FILE};
+use gallery::{Gallery, Refreshed, SharedThumbCache, Step, ThumbCache};
 use library::Overview;
+use tauri::ipc::Channel;
+use tauri::State;
 
-/// The window asks what the library holds. `library` is a folder named
-/// for this run; `None` is the default library folder (ADR 0008).
+/// The library folder a call is about: named for the call, or the default
+/// (ADR 0008).
+fn folder(library: Option<String>) -> Result<PathBuf, String> {
+    albumen_core::library::library_folder(library.as_deref().map(PathBuf::from).as_deref())
+        .map(|(folder, _)| folder)
+        .map_err(|err| err.to_string())
+}
+
+/// A hash as the window sends it: 64 hex characters.
+fn hash_from_hex(text: &str) -> Result<[u8; 32], String> {
+    if text.len() != 64 || !text.is_ascii() {
+        return Err("a hash is 64 hex characters".into());
+    }
+    let mut hash = [0u8; 32];
+    for (at, slot) in hash.iter_mut().enumerate() {
+        let pair = &text[at * 2..at * 2 + 2];
+        *slot =
+            u8::from_str_radix(pair, 16).map_err(|_| "a hash is 64 hex characters".to_string())?;
+    }
+    Ok(hash)
+}
+
+/// The window asks what the library holds.
 #[tauri::command]
 fn library_overview(library: Option<String>) -> Result<Overview, String> {
     library::overview(library.as_deref().map(PathBuf::from).as_deref())
@@ -20,22 +47,112 @@ fn library_overview(library: Option<String>) -> Result<Overview, String> {
 /// Adds a pack, or a folder of packs, to the sources list.
 #[tauri::command]
 fn add_source(path: String, library: Option<String>) -> Result<Overview, String> {
-    let chosen = library.map(PathBuf::from);
-    sources::add_to(
-        &albumen_core::library::library_folder(chosen.as_deref())
-            .map_err(|err| err.to_string())?
-            .0,
-        &PathBuf::from(path),
-    )?;
-    library::overview(chosen.as_deref())
+    sources::add_to(&folder(library.clone())?, &PathBuf::from(path))?;
+    library::overview(library.as_deref().map(PathBuf::from).as_deref())
+}
+
+/// Every photograph the library holds, in the grid's order.
+#[tauri::command]
+fn photos(library: Option<String>) -> Result<Gallery, String> {
+    let folder = folder(library)?;
+    gallery::photos(&folder.join(INDEX_FILE), &folder.join(JOURNAL_FILE))
+}
+
+/// A thumbnail, as raw WebP bytes (ADR 0011, decision 5): plain bytes
+/// returned from a command would cross as a JSON list of numbers, which
+/// is many times larger. An empty body means there is no thumbnail yet.
+#[tauri::command]
+fn thumbnail(
+    thumbs: State<'_, SharedThumbCache>,
+    pack: String,
+    hash: String,
+) -> Result<tauri::ipc::Response, String> {
+    let hash = hash_from_hex(&hash)?;
+    let path = PathBuf::from(&pack);
+    let bytes = thumbs
+        .get(&path, &hash)
+        .map_err(|err| format!("{}: {err}", path.display()))?;
+    Ok(tauri::ipc::Response::new(bytes.unwrap_or_default()))
+}
+
+/// An original, restored and proved against its recorded hash, as raw
+/// bytes for the window to show (ADR 0011, decision 5).
+#[tauri::command]
+fn original(pack: String, frame_offset: u64) -> Result<tauri::ipc::Response, String> {
+    let path = PathBuf::from(&pack);
+    let bytes = gallery::original(&path, frame_offset)
+        .map_err(|err| format!("{}: {err}", path.display()))?;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+/// Brings the index, the thumbnails and the metadata up to date for the
+/// library's packs, sending each step to the window. Runs off the main
+/// thread; [`cancel_job`] stops it cleanly between units of work.
+#[tauri::command]
+async fn refresh_library(
+    jobs: State<'_, Arc<jobs::Jobs>>,
+    thumbs: State<'_, SharedThumbCache>,
+    library: Option<String>,
+    on_step: Channel<Step>,
+) -> Result<Refreshed, String> {
+    let folder = folder(library)?;
+    let (id, flag) = jobs.start();
+    let jobs = Arc::clone(jobs.inner());
+    let index_path = folder.join(INDEX_FILE);
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let mut stop = jobs::StopFlag(flag);
+        let outcome = gallery::refresh(
+            &folder,
+            &index_path,
+            &|step| {
+                let _ = on_step.send(step);
+            },
+            &mut stop,
+        );
+        jobs.finish(id);
+        outcome
+    })
+    .await
+    .map_err(|err| format!("the refresh could not finish: {err}"))??;
+    thumbs.clear();
+    Ok(result)
+}
+
+/// Asks the running refresh to stop at its next unit of work. Whether
+/// there was one.
+#[tauri::command]
+fn cancel_running(jobs: State<'_, Arc<jobs::Jobs>>) -> bool {
+    jobs.cancel_all()
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .manage(jobs::Jobs::default())
-        .invoke_handler(tauri::generate_handler![library_overview, add_source])
+        .manage(Arc::new(jobs::Jobs::default()))
+        .manage(Arc::new(ThumbCache::default()) as SharedThumbCache)
+        .invoke_handler(tauri::generate_handler![
+            library_overview,
+            add_source,
+            photos,
+            thumbnail,
+            original,
+            refresh_library,
+            cancel_running
+        ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::hash_from_hex;
+
+    #[test]
+    fn a_hash_must_be_64_hex_characters() {
+        assert_eq!(hash_from_hex(&"ab".repeat(32)).expect("good"), [0xab; 32]);
+        assert!(hash_from_hex("00").is_err());
+        assert!(hash_from_hex(&"zz".repeat(32)).is_err());
+        assert!(hash_from_hex(&"é".repeat(64)).is_err());
+    }
 }

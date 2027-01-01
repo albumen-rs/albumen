@@ -4,10 +4,17 @@ The Albumen desktop app: a Tauri 2 window over `albumen-core`. Its design
 is [ADR 0011](../docs/adr/0011-desktop-app.md). The app calls the core
 crate directly from Rust, and no file is read or written from JavaScript.
 
-**What is here:** the shell, and a first screen that shows where the
-library is, which packs it holds and how each stands against the index,
-with the journal's path and its backup reminder always in the status bar.
-**Not yet:** browsing photographs, importing, albums, tags and favorites.
+**What is here:** the library as a grid of thumbnails grouped by month,
+each photograph full size (arrow keys move, Home and End jump, Escape
+closes), search by file name, one action that builds the index and the
+thumbnails with a Cancel, and the journal's path and its backup reminder
+always in the status bar. **Not yet:** importing from the app, albums,
+tags and favorites.
+
+To see photographs, a pack has to be in a source folder: for now packs
+are made from the command line (`cargo run --bin albumen -- pack
+photos.mva <a folder>`), then **Add packs…** names the pack or its
+folder, and **Build index and thumbnails** does the rest.
 
 ## Run it
 
@@ -28,8 +35,9 @@ npm run tauri dev
 | `src/`                 | The window: React and TypeScript, built by Vite        |
 | `src/lib/bridge.ts`    | The only file that talks to Rust; the types are the contract |
 | `src/lib/view.ts`      | Pure functions over what Rust answered, unit-tested    |
+| `src/components/`     | The grid and the photo view                           |
 | `src-tauri/`           | The Rust crate `albumen-app`, a workspace member       |
-| `src-tauri/src/library.rs`, `sources.rs`, `jobs.rs` | Window-free logic, with ordinary Rust tests |
+| `src-tauri/src/gallery.rs`, `library.rs`, `sources.rs`, `jobs.rs` | Window-free logic, with ordinary Rust tests |
 | `scripts/check-licences.mjs` | The npm allow-list check, since `cargo deny` cannot see npm |
 
 The library folder is `Documents\Albumen` unless another is named
