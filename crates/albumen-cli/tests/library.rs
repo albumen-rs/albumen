@@ -110,7 +110,7 @@ fn where_prints_the_default_or_refuses_saying_why() {
         let err = stderr(&output);
         assert!(err.contains("no Documents folder"), "{err}");
         assert!(err.contains("--library DIR"), "{err}");
-        assert_eq!(stdout(&output), "", "{out}");
+        assert!(stdout(&output).is_empty(), "nothing on stdout");
     }
 }
 
