@@ -93,17 +93,25 @@ fn where_names_the_paths_and_makes_nothing() {
 }
 
 #[test]
-fn where_prints_the_default_when_there_is_one() {
-    // The machine running the test may have a Documents folder; the
-    // command must say where, without touching it.
+fn where_prints_the_default_or_refuses_saying_why() {
+    // The machine running the test may have a Documents folder (Windows
+    // and macOS always do; some Linux CI runners have none). Either
+    // answer is correct: the resolved paths, or the refusal with the way
+    // out. What must not happen is a third thing.
     let output = albumen(&[std::ffi::OsStr::new("where")]);
-    assert_eq!(code(&output), 0, "{}{}", stdout(&output), stderr(&output));
-    let out = stdout(&output);
-    assert!(out.contains("library:"), "{out}");
-    assert!(
-        out.contains("Documents") || out.contains("--library"),
-        "{out}"
-    );
+    if code(&output) == 0 {
+        let out = stdout(&output);
+        assert!(out.contains("library:"), "{out}");
+        assert!(out.contains("Documents"), "{out}");
+        assert!(out.contains("journal.mva"), "{out}");
+        assert!(out.contains("index.sqlite"), "{out}");
+    } else {
+        assert_eq!(code(&output), 1);
+        let err = stderr(&output);
+        assert!(err.contains("no Documents folder"), "{err}");
+        assert!(err.contains("--library DIR"), "{err}");
+        assert_eq!(stdout(&output), "", "{out}");
+    }
 }
 
 #[test]
