@@ -18,3 +18,12 @@ for tag in range(2, 9):
     name = f"exif-{tag}.jpg"
     image.save(here / name, exif=exif)
     print("wrote", name)
+
+# A camera with no clock writes zeros for the date taken. It is "no date",
+# not the year 0. Date and time go in the Exif sub-IFD, as cameras write
+# them (kamadak-exif reads DateTimeOriginal only there). See ../metadata.rs.
+image = Image.linear_gradient("L").resize((96, 64)).convert("RGB")
+exif = Image.Exif()
+exif[0x8769] = {36867: "0000:00:00 00:00:00"}
+image.save(here / "exif-zero-date.jpg", exif=exif)
+print("wrote exif-zero-date.jpg")
