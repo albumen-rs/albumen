@@ -115,9 +115,17 @@ fn ascii_of(field: &exif::Field) -> Option<String> {
 
 /// `YYYY:MM:DD HH:MM:SS` as EXIF writes it, rendered with dashes in the
 /// date. Anything that is not that shape stays `None`: nothing is
-/// guessed, and a value that only looks like a date is not a date.
+/// guessed, and a value that only looks like a date is not a date. A
+/// camera without a clock writes zeros, which is "no date", not a date.
 fn normalize_datetime(text: &str) -> Option<String> {
     let bytes = text.as_bytes();
+    if bytes.len() != 19 {
+        return None;
+    }
+    let blank = |part: &[u8]| part.iter().all(|byte| *byte == b'0');
+    if blank(&bytes[0..4]) || blank(&bytes[5..7]) || blank(&bytes[8..10]) {
+        return None;
+    }
     let date_ok = |bytes: &[u8]| {
         bytes.len() == 10
             && bytes[0..4].iter().all(u8::is_ascii_digit)
@@ -412,6 +420,7 @@ mod tests {
     use super::*;
 
     const CAMERA: &[u8] = include_bytes!("../tests/fixtures/exif-camera.jpg");
+    const ZERO_DATE: &[u8] = include_bytes!("../tests/fixtures/exif-zero-date.jpg");
     const EXIF_6: &[u8] = include_bytes!("../tests/fixtures/exif-6.jpg");
     const PLAIN: &[u8] =
         include_bytes!("../../albumen-codecs/tests/fixtures/gradient-baseline.jpg");
@@ -426,6 +435,14 @@ mod tests {
         assert_eq!(metadata.camera_make.as_deref(), Some("Albumen Cameras"));
         assert_eq!(metadata.camera_model.as_deref(), Some("AC-1"));
         assert!(!metadata.is_empty());
+    }
+
+    #[test]
+    fn a_zero_date_from_a_camera_without_a_clock_is_no_date() {
+        let metadata = extract(ZERO_DATE);
+        assert_eq!(metadata.width, Some(96));
+        // The camera wrote a date; it is all zeros, which says nothing.
+        assert_eq!(metadata.taken_at, None);
     }
 
     #[test]

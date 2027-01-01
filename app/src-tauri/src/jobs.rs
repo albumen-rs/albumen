@@ -42,6 +42,19 @@ impl Jobs {
             .unwrap_or(false)
     }
 
+    /// Asks every running job to stop. Whether there was one. There is
+    /// only ever one refresh, so the window need not track its id.
+    pub fn cancel_all(&self) -> bool {
+        let running = self.running.lock().expect("the jobs lock is not poisoned");
+        if running.is_empty() {
+            return false;
+        }
+        for flag in running.values() {
+            flag.store(true, Ordering::SeqCst);
+        }
+        true
+    }
+
     /// Forgets a job that has ended.
     pub fn finish(&self, id: u64) {
         self.running

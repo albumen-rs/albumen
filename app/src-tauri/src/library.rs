@@ -134,7 +134,7 @@ pub fn overview(chosen: Option<&Path>) -> Result<Overview, String> {
 
 /// Every pack under `source`: the file itself, or the `.mva` files below
 /// the folder, following no symbolic link.
-fn packs_under(source: &Path) -> Result<Vec<PathBuf>, String> {
+pub(crate) fn packs_under(source: &Path) -> Result<Vec<PathBuf>, String> {
     let metadata = fs::symlink_metadata(source)
         .map_err(|_| format!("there is nothing at {}", source.display()))?;
     if metadata.file_type().is_symlink() {

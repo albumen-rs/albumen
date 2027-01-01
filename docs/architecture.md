@@ -3,8 +3,8 @@
 Albumen keeps photographs safe by keeping the original bytes and treating
 everything else as rebuildable. This document describes the crates and the
 flow of data through them. Status: pre-alpha; the CLI works end to end and
-the desktop app has a design (ADR 0011) and its shell, which shows the
-library and its packs but cannot yet browse, import or organise.
+the desktop app has a design (ADR 0011) and browses a library: a grid of
+thumbnails, each photograph full size. It cannot yet import or organise.
 
 ```
              original files
@@ -28,7 +28,7 @@ library and its packs but cannot yet browse, import or organise.
 | `albumen-core`   | Reading and writing packs, then ingest, dedupe, verify, unpack, report, recover, the journal, the thumbnail sidecar beside each pack, the SQLite index, and the library folder's location. | `albumen-format`, `albumen-codecs`, `blake3`, `image`, `image-webp`, `rusqlite`, `thiserror`, `dirs` |
 | `albumen-cli`    | `albumen` binary: `pack`, `unpack`, `verify`, `recover`, `report`, `journal`, `thumbnails`, `index`, `version`. | `albumen-core`, `albumen-format`, `clap` |
 | `albumen-bench`  | Benchmark harness: `albumen-bench <photos-dir>` measures a photo directory the way Albumen runs it, and reports what the README's expectations table states. Not published. | `albumen-core`, `albumen-codecs`, `albumen-format`, `blake3`, `thiserror` |
-| `app/`           | The desktop app (Phase 4, ADR 0011): a Tauri window in `app/src-tauri` (crate `albumen-app`) over a React front end. It calls `albumen-core` directly and does no file access from JavaScript. Not published. | `albumen-core`, `tauri`, `tauri-plugin-dialog`, `serde`; npm packages, checked by their own licence gate |
+| `app/`           | The desktop app (Phase 4, ADR 0011): a Tauri window in `app/src-tauri` (crate `albumen-app`) over a React front end. It calls `albumen-core` directly and does no file access from JavaScript; images cross as raw bytes. Not published. | `albumen-core`, `tauri`, `tauri-plugin-dialog`, `serde`; npm packages, checked by their own licence gate |
 
 Dependencies only point downwards. `albumen-format` must stay free of codec
 code so that reading a container never requires a decoder.
