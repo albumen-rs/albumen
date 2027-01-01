@@ -209,7 +209,13 @@ fn a_stopped_index_rebuild_changes_nothing() {
         .expect("open")
         .expect("still there");
     assert_eq!(held.len().expect("count"), 2);
-    assert_eq!(held.packs().expect("packs")[0].path, first);
+    // The index holds the canonical path, which may spell the temp folder
+    // differently (`RUNNER~1` on GitHub's Windows runner, `/private/var`
+    // on macOS).
+    assert_eq!(
+        held.packs().expect("packs")[0].path,
+        first.canonicalize().expect("canonical")
+    );
 
     // Stopped after the first pack of two: still as it was, not half new.
     let mut observer = StopAfter::new(1);
@@ -258,7 +264,10 @@ fn a_stopped_metadata_run_keeps_what_it_proved_and_reads_no_further_pack() {
     assert!(report.cancelled);
     // Only the first pack was read; it kept the two rows it proved.
     assert_eq!(report.packs.len(), 1);
-    assert_eq!(report.packs[0].path, first);
+    assert_eq!(
+        report.packs[0].path,
+        first.canonicalize().expect("canonical")
+    );
     assert_eq!(report.packs[0].extracted, 2);
     assert_eq!(report.packs[0].entries, 3);
     let held = Index::open_existing(&index).expect("open").expect("there");
