@@ -21,7 +21,8 @@ match the entry's recorded hash. It stops at a frame of an unknown critical
 type unless given `--ignore-critical`. Also implemented: the thumbnail
 sidecar (section 8), the user data journal (section 13), and the SQLite
 index (section 14). Not implemented yet: format-aware codecs beyond JPEG
-and zstd.
+and zstd. A format-aware PNG codec was measured and rejected (ADR 0010); PNG
+stays stored as-is, and codec ID `3` stays reserved.
 
 Where this document and an ADR disagree, this document wins for the bytes and
 the ADR explains why. Words in **bold** such as **must** and **must not**

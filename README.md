@@ -31,23 +31,26 @@ Albumen does not perform magic. It only ever stores your original bytes, so
 the space it saves comes from better lossless compression of bytes that were
 already compressed.
 
-| File type                  | Space saved         | Notes                                                       |
-| -------------------------- | ------------------- | ----------------------------------------------------------- |
-| JPEG                       | 22.4%               | Lepton, measured over the corpus's 19 photographs (0.15–7 MB, cameras and phones). Lepton accepted all of them; a JPEG it refuses is kept, stored another way. |
-| TIFF                       | 10.8%               | zstd, driven by two large artwork scans in the corpus.      |
-| PNG, GIF, WebP             | Stored as-is        | Already efficiently compressed. A format-aware codec may come later. |
-| HEIC / HEIF                | Stored as-is        | Already efficiently compressed; effectively stored as-is.   |
-| Duplicate photos           | The block is stored once | Identical files share one block: the second file adds only an entry. |
-| Everything else            | Varies              | Stored with zstd when that helps, or unchanged.             |
+| File type                  | Space saved              | Notes                                                                                                                                                                                                         |
+| -------------------------- | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| JPEG                       | 21.8%                    | Lepton, measured over the corpus's 20 photographs (0.15–8 MB, cameras and phones). Lepton accepted all of them; a JPEG it refuses is kept, stored another way.                                                |
+| TIFF                       | 10.8%                    | zstd, driven by two large artwork scans in the corpus.                                                                                                                                                        |
+| PNG, GIF, WebP             | Stored as-is             | A format-aware PNG codec was measured and rejected: about 20% is recoverable in principle, but only by reproducing each file's own deflate stream, which stock zlib does for barely half of files (ADR 0010). |
+| HEIC / HEIF                | Stored as-is             | Already efficiently compressed; effectively stored as-is.                                                                                                                                                     |
+| Duplicate photos           | The block is stored once | Identical files share one block: the second file adds only an entry.                                                                                                                                          |
+| Everything else            | Varies                   | Stored with zstd when that helps, or unchanged.                                                                                                                                                               |
 
 These figures are **measured**, not targets: one pass of `albumen-bench`
 over the [albumen-corpus](https://github.com/albumen-rs/albumen-corpus) set
-(32 photographs, 152 MB: camera and phone JPEGs, public-domain NASA and
-NOAA imagery, artwork scans), release build, on 2027-01-01. Over the whole
-set, 152.0 MB of originals took 129.6 MB in the packs: **14.7% saved**,
-duplicates counted once. Run it yourself: fetch the corpus with the
-scripts in that repository, then `cargo run --release -p albumen-bench --
-photos`. The corpus is small, so treat the numbers as indicative of the
+(43 photographs, 222 MB without the two recorded duplicates: camera and
+phone JPEGs, public-domain NASA and NOAA imagery, artwork scans as PNG and
+TIFF), release build, on 2027-01-01. Over the whole set, 222.2 MB of
+originals took 198.5 MB in the packs: **10.7% saved**, duplicates counted
+once. That whole-set figure follows the corpus's mix, and the corpus is
+about a third PNG by bytes, which saves nothing: read the per-type rows for
+what to expect from your own files. Run it yourself: fetch the corpus with
+the scripts in that repository, then `cargo run --release -p albumen-bench
+-- photos`. The corpus is small, so treat the numbers as indicative of the
 codec, not as a promise about your library.
 
 ## Status and roadmap
@@ -135,9 +138,8 @@ Recovery never presents a file found after the damage as committed, and writes
 nothing that does not decode to its recorded hash. A pack is never repaired in
 place: recovery only reads it.
 
-Not implemented yet: format-aware codecs beyond JPEG, searching the
-index by name or by metadata, and the desktop app. No GPS coordinates are
-read: they are your location history.
+Not implemented yet: format-aware codecs beyond JPEG, and the desktop app.
+No GPS coordinates are read: they are your location history.
 
 **Durability caveat:** on some volumes, typically exFAT and FAT USB drives
 and network shares, macOS refuses the full flush and Albumen falls back to a
