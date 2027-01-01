@@ -1,0 +1,13 @@
+# Albumen test vector: valid-unknown-ancillary
+# Frozen bytes; never regenerate to match an implementation (SPEC 12).
+# Authored with albumen-format 0.0.1 on 2027-01-02.
+format-version: 0
+header-error: none
+damage: none
+commits: 1
+sealed: no
+committed-end: 643
+entries: 1
+pending: 0
+user-records: 0
+entry fbc62651498be3ec00a01f22eae421ac53d4192bf10a449192552fff70d0787a 148 with-ancillary.png

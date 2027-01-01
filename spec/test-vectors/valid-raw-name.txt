@@ -1,0 +1,13 @@
+# Albumen test vector: valid-raw-name
+# Frozen bytes; never regenerate to match an implementation (SPEC 12).
+# Authored with albumen-format 0.0.1 on 2027-01-02.
+format-version: 0
+header-error: none
+damage: none
+commits: 1
+sealed: no
+committed-end: 523
+entries: 1
+pending: 0
+user-records: 0
+entry bd47bd3cab88e486ae6feaf7a2139b0844528890abd36610b9cec05399665897 136 hex:726177ff6e616d65ff6e6f742d757466382e706e67
