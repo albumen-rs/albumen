@@ -111,6 +111,11 @@ final state of 50,000 photographs with tags and captions is about 5 MB.
    or one ending in an interrupted change, writes the new file beside the
    old one with one commit per record, reads it back and compares its
    state, and only then renames it over the old journal.
-3. **Portable IDs.** Records name photographs by their BLAKE3 hash, which is
-   stable everywhere. Albums are named by an ID the writer chooses. Should
-   that ID be derived from something meaningful instead?
+3. **Portable IDs.** Answered 2027-01-01: the writer-chosen ID stays.
+   Records name photographs by their BLAKE3 hash, which is stable
+   everywhere; albums keep an ID the writer chose, recorded in the
+   journal, so it is exactly as stable as the journal itself. Deriving an
+   ID from the album's name would break on a repeated name, and random
+   IDs would only pay off if journals from two machines were ever
+   merged — a feature that does not exist. If it ever does, its design
+   decides this again with the merge on the table.
