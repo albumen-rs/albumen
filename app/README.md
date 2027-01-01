@@ -1,4 +1,5 @@
-# Desktop app (Phase 3)
+# Desktop app (Phase 4)
 
-Placeholder. The Tauri + React shell will live here. Nothing is implemented
-and no dependencies have been chosen or verified yet.
+The Tauri + React app lives here. Its design is ADR 0011
+(`docs/adr/0011-desktop-app.md`); the code has not been written yet, and
+no dependencies have been added.
