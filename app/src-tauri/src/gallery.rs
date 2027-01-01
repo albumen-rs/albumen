@@ -195,7 +195,7 @@ fn file_len(path: &Path) -> u64 {
 /// What [`refresh`] reports as it goes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Step {
-    /// Which part: `index`, `thumbnails` or `metadata`.
+    /// Which part: `import`, `index`, `thumbnails` or `metadata`.
     pub phase: &'static str,
     /// Units finished so far.
     pub done: usize,
@@ -206,7 +206,7 @@ pub struct Step {
 }
 
 impl Step {
-    fn from_progress(phase: &'static str, progress: &Progress) -> Self {
+    pub(crate) fn from_progress(phase: &'static str, progress: &Progress) -> Self {
         Self {
             phase,
             done: progress.done,

@@ -152,11 +152,42 @@ Three things stand between that and a window:
 - **The grid's search filters file names in the window**, ignoring case,
   over the list already in memory. The index's exact-byte search is not
   used for it.
+- **An import is one sheet: two folders, then what it did.** The
+  photographs' folder and the folder for packs are each chosen with the
+  dialog plugin (`directory: true`); neither is remembered or defaulted.
+  The pack is named under the folder as the user named it, not under its
+  canonical spelling, which on Windows carries a `\\?\` prefix that
+  belongs in no file a user may edit (found by a run of the real window).
+- **The pack folder may not be inside the photographs' folder.** Ingest
+  takes every file below the photographs' folder, and skips only the pack
+  it is writing and its own sequence; a pack from an earlier import in
+  that folder would be taken for a photograph. The reverse (photographs
+  inside the packs' folder) is allowed and tested.
+- **A stopped import keeps what it stored and leaves the caches to
+  Update.** The pack is listed, and the result says to run Update; the
+  app does not start the index, thumbnail and metadata pass on its own
+  after the user asked to stop. A stop before the first file removes the
+  empty pack this import made, and only that file. A folder with no
+  files makes no pack.
+- **The result shows what the specification obliges (decision 9) and
+  what was left out**: each pack with files stored, bytes before and
+  after, the saving; reduced-durability and torn-tail notices; files
+  that could not be stored or read. The caches then run over the whole
+  library, not only the new packs: the index is one file over every
+  pack, and packs that are already up to date cost nothing. If the
+  sources list cannot be written, the error names the packs, because
+  they exist.
+- **Names keep the folder they came from.** Ingest stores each file
+  under its path relative to the photographs folder's *parent*, so a
+  file `holiday/a.jpg` is shown under that name, not `a.jpg`.
 
 ## Still open
 
-1. Whether the first version imports from inside the app or only browses
-   and organises. Planned: import, browse and organise, with verify,
-   unpack and recover staying on the command line for now.
+1. Import, browse and organise were planned for the first version, with
+   verify, unpack and recover staying on the command line for now. Import
+   and browse are built; organise (albums, favorites, tags, captions over
+   the journal) is next. An import does not yet recognise a file the
+   library already holds in another pack: dedupe is per pack (ADR 0002
+   era, PR #9), so importing the same folder twice stores it twice.
 2. Installers, signing and updates (decision 12).
 3. An icon: the app still carries the Tauri template's.

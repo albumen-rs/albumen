@@ -1,6 +1,17 @@
 import { describe, expect, it } from "vitest";
-import type { Overview, PackLine } from "./bridge";
-import { byName, fileName, stateLabel, summary } from "./view";
+import type { Imported, Overview, PackLine } from "./bridge";
+import {
+  byName,
+  cachesLine,
+  canImport,
+  fileName,
+  importSummary,
+  importTitle,
+  packLines,
+  savedPct,
+  stateLabel,
+  summary,
+} from "./view";
 
 const pack = (path: string, state: PackLine["state"], entries: number | null): PackLine => ({
   path,
@@ -148,8 +159,78 @@ describe("a refresh's words", () => {
       failed: [],
     };
     expect(refreshLabel(done)).toBe(
-      "5 entries indexed over 2 packs; 4 thumbnails made; details read for 4 photographs. 1 entries are not images, so they have no thumbnail.",
+      "5 entries indexed over 2 packs; 4 thumbnails made; details read for 4 photographs. 1 entry is not an image, so it has no thumbnail.",
     );
     expect(refreshLabel({ ...done, cancelled: true })).toMatch(/^Stopped\. /);
+  });
+});
+
+const imported = (over: Partial<Imported>): Imported => ({
+  cancelled: false,
+  files_found: 3,
+  stored: 3,
+  packs: [
+    {
+      path: "D:/packs/albumen-2027-01-01T14-05-00Z.mva",
+      created: true,
+      added: 3,
+      deduplicated: 0,
+      original_bytes: 3_000_000,
+      stored_bytes: 2_400_000,
+    },
+  ],
+  skipped: [],
+  problems: [],
+  warnings: [],
+  refreshed: null,
+  refresh_problem: null,
+  ...over,
+});
+
+describe("import result text", () => {
+  it("names the pack, counts the files and the saving", () => {
+    expect(importTitle(imported({}))).toBe("Import finished");
+    expect(importSummary(imported({}))).toBe("3 files stored in one pack.");
+    expect(packLines(imported({}))).toEqual([
+      "albumen-2027-01-01T14-05-00Z.mva: new pack · 3 files stored, 2.9 MB → 2.3 MB (20% saved)",
+    ]);
+  });
+
+  it("counts what was found, what was left, and says how to go on", () => {
+    const stopped = imported({ cancelled: true, stored: 1, files_found: 12, skipped: [["a/b.jpg", "too large"]] });
+    expect(importTitle(stopped)).toBe("Import stopped");
+    expect(importSummary(stopped)).toBe(
+      "1 file stored in one pack, of 12 found. The rest were not taken. Run Update to show what was stored.",
+    );
+    expect(importTitle(imported({ files_found: 0, stored: 0, packs: [] }))).toBe("Nothing to import");
+    expect(importSummary(imported({ files_found: 0, stored: 0, packs: [] }))).toBe(
+      "That folder holds no files, so no pack was made.",
+    );
+  });
+
+  it("says when the caches did not get made, and stays quiet when they did", () => {
+    expect(cachesLine(imported({}))).toBeNull();
+    expect(
+      cachesLine(imported({ refresh_problem: "the disk is full", packs: [] })),
+    ).toBe("The photographs were stored, but the index and thumbnails were not made: the disk is full");
+  });
+
+  it("does not divide by nothing", () => {
+    expect(savedPct(0, 0)).toBeNull();
+    expect(savedPct(1000, 1000)).toBe(0);
+    expect(savedPct(2000, 500)).toBe(75);
+  });
+
+  it("starts only with two different folders", () => {
+    expect(canImport(null, null)).toBe(false);
+    expect(canImport("D:/photos", null)).toBe(false);
+    expect(canImport("D:/photos", "d:/PHOTOS")).toBe(false);
+    expect(canImport("D:/photos", "D:/packs")).toBe(true);
+  });
+
+  it("labels the storing step like the others", () => {
+    expect(
+      stepText({ phase: "import", done: 4, total: 10, current: "holiday/a.jpg" }),
+    ).toBe("Storing: 4 of 10 · holiday/a.jpg");
   });
 });

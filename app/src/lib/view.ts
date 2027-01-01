@@ -1,6 +1,6 @@
 // Pure functions over what Rust answered. Nothing here touches the window,
 // so everything here is tested without one.
-import type { Overview, PackLine, Photo, Refreshed, Step } from "./bridge";
+import type { Imported, Overview, PackLine, Photo, Refreshed, Step } from "./bridge";
 
 /** The file name of a path, for a table row. */
 export function fileName(path: string): string {
@@ -114,14 +114,6 @@ export function sizeLabel(bytes: number): string {
   return `${value < 10 ? value.toFixed(1) : Math.round(value)} ${units[at]}`;
 }
 
-/** One line for the toolbar while a refresh runs. */
-export function stepText(step: Step): string {
-  const phase = step.phase === "index" ? "Index" : step.phase === "thumbnails" ? "Thumbnails" : "Details";
-  const count = step.total === null ? `${step.done}` : `${step.done} of ${step.total}`;
-  const current = step.current.length > 40 ? `${step.current.slice(0, 39)}…` : step.current;
-  return `${phase}: ${count} · ${current}`;
-}
-
 /** What to say when a refresh ends. */
 export function refreshLabel(done: Refreshed): string {
   if (done.cancelled) {
@@ -129,9 +121,88 @@ export function refreshLabel(done: Refreshed): string {
   }
   let text = `${done.entries} entries indexed over ${done.packs} packs; ${done.thumbnails_made} thumbnails made; details read for ${done.metadata_read} photographs.`;
   if (done.not_images > 0) {
-    text += ` ${done.not_images} entries are not images, so they have no thumbnail.`;
+    text += ` ${done.not_images} ${done.not_images === 1 ? "entry is not an image, so it has" : "entries are not images, so they have"} no thumbnail.`;
   }
   return text;
+}
+
+/** One line for the toolbar while an import or a refresh runs. */
+export function stepText(step: Step): string {
+  const phase =
+    step.phase === "import"
+      ? "Storing"
+      : step.phase === "index"
+        ? "Index"
+        : step.phase === "thumbnails"
+          ? "Thumbnails"
+          : "Details";
+  const count = step.total === null ? `${step.done}` : `${step.done} of ${step.total}`;
+  const current = step.current.length > 40 ? `${step.current.slice(0, 39)}…` : step.current;
+  return `${phase}: ${count} · ${current}`;
+}
+
+/** How much smaller a pack holds a set of files, in whole percent; null
+ *  when there is nothing to compare. */
+export function savedPct(original: number, stored: number): number | null {
+  if (original <= 0) return null;
+  return Math.round((100 * (original - stored)) / original);
+}
+
+/** One line for each pack an import wrote. */
+export function packLines(done: Imported): string[] {
+  const count = (n: number) => (n === 1 ? "1 file" : `${n} files`);
+  return done.packs.map((pack) => {
+    const saved = savedPct(pack.original_bytes, pack.stored_bytes);
+    const what =
+      pack.added === 0 && pack.deduplicated === 0
+        ? "nothing new"
+        : `${count(pack.added)} stored, ${sizeLabel(pack.original_bytes)} → ${sizeLabel(pack.stored_bytes)}${
+            saved === null ? "" : ` (${saved}% saved)`
+          }`;
+    const again = pack.deduplicated === 0 ? "" : `, ${count(pack.deduplicated)} already in it`;
+    return `${fileName(pack.path)}: ${pack.created ? "new pack" : "added to"} · ${what}${again}`;
+  });
+}
+
+/** The title of an import's result. */
+export function importTitle(done: Imported): string {
+  if (done.files_found === 0) return "Nothing to import";
+  if (done.stored === 0) return "Nothing was stored";
+  if (done.cancelled) return "Import stopped";
+  return "Import finished";
+}
+
+/** The first line of an import's result. */
+export function importSummary(done: Imported): string {
+  if (done.files_found === 0) {
+    return "That folder holds no files, so no pack was made.";
+  }
+  const of = done.stored === done.files_found ? "" : `, of ${done.files_found} found`;
+  const where = done.packs.length === 1 ? "one pack" : `${done.packs.length} packs`;
+  let text = `${done.stored} ${done.stored === 1 ? "file" : "files"} stored in ${where}${of}.`;
+  if (done.cancelled) {
+    text += " The rest were not taken. Run Update to show what was stored.";
+  }
+  return text;
+}
+
+/** What to say about the caches after an import. */
+export function cachesLine(done: Imported): string | null {
+  if (done.refresh_problem !== null) {
+    return `The photographs were stored, but the index and thumbnails were not made: ${done.refresh_problem}`;
+  }
+  if (done.refreshed === null) return null;
+  const line = refreshLabel(done.refreshed);
+  return done.refreshed.cancelled ? line : `The library is up to date: ${line}`;
+}
+
+/** Whether an import can start: both folders are chosen, and different. */
+export function canImport(photographs: string | null, destination: string | null): boolean {
+  return (
+    photographs !== null &&
+    destination !== null &&
+    photographs.toLowerCase() !== destination.toLowerCase()
+  );
 }
 
 /** The type to show an original as, from its file name. */

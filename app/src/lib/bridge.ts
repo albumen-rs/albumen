@@ -46,9 +46,9 @@ export interface Photo {
   favorite: boolean;
 }
 
-/** One step of a refresh, as Rust reports it. */
+/** One step of an import or a refresh, as Rust reports it. */
 export interface Step {
-  phase: "index" | "thumbnails" | "metadata";
+  phase: "import" | "index" | "thumbnails" | "metadata";
   done: number;
   total: number | null;
   current: string;
@@ -109,6 +109,46 @@ export function refresh(onStep: (step: Step) => void): Promise<Refreshed> {
 /** Asks the running refresh to stop at its next unit of work. */
 export function cancelRunning(): Promise<boolean> {
   return invoke<boolean>("cancel_running");
+}
+
+/** Lets the user pick a folder; null if they cancel. */
+export function pickFolder(title: string): Promise<string | null> {
+  return open({ multiple: false, directory: true, title });
+}
+
+/** A pack an import wrote to. */
+export interface WrittenPack {
+  path: string;
+  created: boolean;
+  added: number;
+  deduplicated: number;
+  original_bytes: number;
+  stored_bytes: number;
+}
+
+/** What an import did. */
+export interface Imported {
+  cancelled: boolean;
+  files_found: number;
+  stored: number;
+  packs: WrittenPack[];
+  skipped: [string, string][];
+  problems: string[];
+  warnings: string[];
+  refreshed: Refreshed | null;
+  refresh_problem: string | null;
+}
+
+/** Imports the photographs in one folder into new packs in another, then
+ *  brings the caches up to date; `onStep` hears about each unit of work. */
+export function importPhotographs(
+  photographs: string,
+  destination: string,
+  onStep: (step: Step) => void,
+): Promise<Imported> {
+  const channel = new Channel<Step>();
+  channel.onmessage = onStep;
+  return invoke<Imported>("import_photographs", { library: null, photographs, destination, onStep: channel });
 }
 
 /** Lets the user pick a folder or a file; null if they cancel. */
