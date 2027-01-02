@@ -230,4 +230,9 @@ Three things stand between that and a window:
    journal up, tags, captions and albums. An album cannot be reordered
    (the journal holds a set of members) and has no cover photograph.
 2. Installers, signing and updates (decision 12).
-3. An icon: the app still carries the Tauri template's.
+3. ~~An icon~~ done: the app's mark is an egg — the white oval with a
+   warm yolk, in the app's own palette — drawn flat so it reads at every
+   size from 16 px up. It replaces the template icon in every file under
+   `app/src-tauri/icons/`, including the Windows store logos and
+   `icon.ico`/`icon.icns`. A master 1024 px PNG is kept outside the
+   repository with the generator script; the sizes are exported from it.
