@@ -381,6 +381,25 @@ h2.month .count {
   font-size: 1rem;
 }
 
+button.small {
+  padding: 0.05rem 0.6rem;
+  font-size: 0.82rem;
+}
+
+.viewer-star {
+  padding: 0 0.5rem;
+  background: transparent;
+  border-color: transparent;
+  color: var(--ink-dim);
+  font-size: 1.25rem;
+  line-height: 1;
+  vertical-align: middle;
+}
+
+.viewer-star.on {
+  color: #f0a86a;
+}
+
 .viewer-meta {
   display: flex;
   gap: 1.2rem;

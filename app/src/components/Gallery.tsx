@@ -101,17 +101,20 @@ export function Grid({
 }
 
 /** One photograph, full size. Left and right arrows move, Home and End
- *  jump to the first and last, Escape closes. */
+ *  jump to the first and last, F marks or unmarks a favorite, Escape
+ *  closes. */
 export function PhotoView({
   photos,
   at,
   onClose,
   onMove,
+  onToggleFavorite,
 }: {
   photos: Photo[];
   at: number;
   onClose: () => void;
   onMove: (at: number) => void;
+  onToggleFavorite: (photo: Photo) => void;
 }) {
   const photo = photos[at];
   const [url, setUrl] = useState<string | null>(null);
@@ -123,12 +126,13 @@ export function PhotoView({
       if (event.key === "Escape") onClose();
       if (event.key === "ArrowLeft") onMove(Math.max(0, at - 1));
       if (event.key === "ArrowRight") onMove(Math.min(photos.length - 1, at + 1));
+      if (event.key === "f" || event.key === "F") onToggleFavorite(photo);
       if (event.key === "Home") onMove(0);
       if (event.key === "End") onMove(photos.length - 1);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [at, photos.length, onClose, onMove]);
+  }, [at, photos.length, onClose, onMove, onToggleFavorite, photo]);
 
   useEffect(() => {
     let cancelled = false;
@@ -172,7 +176,18 @@ export function PhotoView({
       <div className="viewer-bar" onClick={stop}>
         <div className="viewer-name">
           <strong>{fileName(photo.name)}</strong>
-          {photo.favorite && <span className="star"> ★</span>}
+          <button
+            type="button"
+            className={photo.favorite ? "viewer-star on" : "viewer-star"}
+            aria-pressed={photo.favorite}
+            title="Favorite (F)"
+            onClick={(event) => {
+              event.stopPropagation();
+              onToggleFavorite(photo);
+            }}
+          >
+            {photo.favorite ? "★" : "☆"}
+          </button>
         </div>
         <div className="viewer-meta">
           <span>{dateLabel(photo.taken_at)}</span>

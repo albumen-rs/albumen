@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { Imported, Overview, PackLine } from "./bridge";
 import {
+  backupLabel,
   byName,
   cachesLine,
+  favoritesOnly,
   canImport,
   fileName,
   importSummary,
@@ -232,5 +234,31 @@ describe("import result text", () => {
     expect(
       stepText({ phase: "import", done: 4, total: 10, current: "holiday/a.jpg" }),
     ).toBe("Storing: 4 of 10 · holiday/a.jpg");
+  });
+});
+
+describe("favorites and backup text", () => {
+  const photo = (name: string, favorite: boolean): Photo => ({
+    hash: name,
+    name,
+    pack: "p",
+    frame_offset: 0,
+    size: 0,
+    taken_at: null,
+    width: null,
+    height: null,
+    favorite,
+  });
+
+  it("keeps only the favorites, in order", () => {
+    const kept = favoritesOnly([photo("a.jpg", true), photo("b.jpg", false), photo("c.jpg", true)]);
+    expect(kept.map((p) => p.name)).toEqual(["a.jpg", "c.jpg"]);
+    expect(favoritesOnly([])).toEqual([]);
+  });
+
+  it("names the copy and says to keep it elsewhere", () => {
+    expect(backupLabel({ path: "D:/safe/journal-2000-02-29T00-00-00Z.mva", bytes: 2048 })).toBe(
+      "A copy of the journal was saved to D:/safe/journal-2000-02-29T00-00-00Z.mva (2.0 KB). Keep it somewhere other than the library folder.",
+    );
   });
 });

@@ -6,6 +6,7 @@ pub mod gallery;
 pub mod import;
 pub mod jobs;
 pub mod library;
+pub mod organise;
 pub mod sources;
 
 use std::path::PathBuf;
@@ -15,6 +16,7 @@ use albumen_core::library::{INDEX_FILE, JOURNAL_FILE};
 use gallery::{Gallery, Refreshed, SharedThumbCache, Step, ThumbCache};
 use import::Imported;
 use library::Overview;
+use organise::{Backup, Changed};
 use tauri::ipc::Channel;
 use tauri::State;
 
@@ -167,6 +169,20 @@ async fn off_main_thread<T: Send + 'static>(
     .map_err(|err| format!("the job could not finish: {err}"))
 }
 
+/// Marks, or unmarks, an original as a favorite, in the journal. The
+/// journal is made when there is none yet.
+#[tauri::command]
+fn set_favorite(library: Option<String>, hash: String, set: bool) -> Result<Changed, String> {
+    organise::set_favorite(&folder(library)?, hash_from_hex(&hash)?, set)
+}
+
+/// Copies the journal into a folder the user chose, as a backup (ADR 0011,
+/// decision 9).
+#[tauri::command]
+fn backup_journal(library: Option<String>, to: String) -> Result<Backup, String> {
+    organise::backup(&folder(library)?, &PathBuf::from(to), import::now())
+}
+
 /// Asks the running refresh to stop at its next unit of work. Whether
 /// there was one.
 #[tauri::command]
@@ -188,6 +204,8 @@ pub fn run() {
             original,
             refresh_library,
             import_photographs,
+            set_favorite,
+            backup_journal,
             cancel_running
         ])
         .run(tauri::generate_context!())

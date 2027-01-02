@@ -1,6 +1,6 @@
 // Pure functions over what Rust answered. Nothing here touches the window,
 // so everything here is tested without one.
-import type { Imported, Overview, PackLine, Photo, Refreshed, Step } from "./bridge";
+import type { Backup, Imported, Overview, PackLine, Photo, Refreshed, Step } from "./bridge";
 
 /** The file name of a path, for a table row. */
 export function fileName(path: string): string {
@@ -203,6 +203,16 @@ export function canImport(photographs: string | null, destination: string | null
     destination !== null &&
     photographs.toLowerCase() !== destination.toLowerCase()
   );
+}
+
+/** Only the favorites. */
+export function favoritesOnly(photos: Photo[]): Photo[] {
+  return photos.filter((photo) => photo.favorite);
+}
+
+/** What to say after the journal was copied. */
+export function backupLabel(backup: Backup): string {
+  return `A copy of the journal was saved to ${backup.path} (${sizeLabel(backup.bytes)}). Keep it somewhere other than the library folder.`;
 }
 
 /** The type to show an original as, from its file name. */
