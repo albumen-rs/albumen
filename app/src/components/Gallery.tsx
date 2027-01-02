@@ -1,5 +1,13 @@
 import { Fragment, useEffect, useRef, useState } from "react";
-import { original, thumbnail, type Photo } from "../lib/bridge";
+import {
+  original,
+  thumbnail,
+  type AlbumLine,
+  type Applied,
+  type ChangeArgs,
+  type Photo,
+} from "../lib/bridge";
+import { OrganisePanel } from "./Organise";
 import { dateLabel, fileName, mime, sizeLabel, type Section } from "../lib/view";
 
 /** One tile: asks for its thumbnail only once it is near the viewport. */
@@ -109,14 +117,19 @@ export function PhotoView({
   onClose,
   onMove,
   onToggleFavorite,
+  albums,
+  onChange,
 }: {
   photos: Photo[];
   at: number;
   onClose: () => void;
   onMove: (at: number) => void;
   onToggleFavorite: (photo: Photo) => void;
+  albums: AlbumLine[];
+  onChange: (change: ChangeArgs) => Promise<Applied | null>;
 }) {
   const photo = photos[at];
+  const [organising, setOrganising] = useState(false);
   const [url, setUrl] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [tookMs, setTookMs] = useState<number | null>(null);
@@ -124,15 +137,18 @@ export function PhotoView({
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") onClose();
+      // Typing in the organise panel is not a command.
+      if ((event.target as HTMLElement | null)?.closest("input, select, textarea")) return;
       if (event.key === "ArrowLeft") onMove(Math.max(0, at - 1));
       if (event.key === "ArrowRight") onMove(Math.min(photos.length - 1, at + 1));
       if (event.key === "f" || event.key === "F") onToggleFavorite(photo);
+      if (event.key === "o" || event.key === "O") setOrganising(!organising);
       if (event.key === "Home") onMove(0);
       if (event.key === "End") onMove(photos.length - 1);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [at, photos.length, onClose, onMove, onToggleFavorite, photo]);
+  }, [at, photos.length, onClose, onMove, onToggleFavorite, photo, organising]);
 
   useEffect(() => {
     let cancelled = false;
@@ -174,6 +190,7 @@ export function PhotoView({
         )}
       </div>
       <div className="viewer-bar" onClick={stop}>
+        {organising && <OrganisePanel photo={photo} albums={albums} onChange={onChange} />}
         <div className="viewer-name">
           <strong>{fileName(photo.name)}</strong>
           <button
@@ -187,6 +204,18 @@ export function PhotoView({
             }}
           >
             {photo.favorite ? "★" : "☆"}
+          </button>
+          <button
+            type="button"
+            className={organising ? "viewer-tool on" : "viewer-tool"}
+            aria-pressed={organising}
+            title="Caption, tags and albums (O)"
+            onClick={(event) => {
+              event.stopPropagation();
+              setOrganising(!organising);
+            }}
+          >
+            Organise
           </button>
         </div>
         <div className="viewer-meta">

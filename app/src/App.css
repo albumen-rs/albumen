@@ -400,6 +400,117 @@ button.small {
   color: #f0a86a;
 }
 
+button.danger {
+  background: var(--bad);
+  color: #ffffff;
+  border-color: transparent;
+}
+
+select.pick {
+  padding: 0.35rem 0.7rem;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  max-width: 12rem;
+}
+
+.sheet-list.albums li {
+  align-items: center;
+}
+
+.sheet-list.albums .album-name {
+  flex: 1;
+  font-weight: 600;
+}
+
+.sheet-list.albums input[type="text"] {
+  flex: 1;
+}
+
+.viewer-tool {
+  padding: 0.05rem 0.7rem;
+  font-size: 0.82rem;
+  margin-left: 0.8rem;
+  background: transparent;
+  border-color: #f2f1ee;
+  color: #f2f1ee;
+}
+
+.viewer-tool.on {
+  background: #f2f1ee;
+  color: #1a120b;
+}
+
+/* The organise panel, inside the photo view's bar */
+
+.organise {
+  flex-basis: 100%;
+  display: grid;
+  grid-template-columns: 4.5rem 1fr;
+  gap: 0.35rem 0.8rem;
+  padding: 0.5rem 0 0.7rem;
+  font-size: 0.9rem;
+}
+
+.organise-row {
+  display: contents;
+}
+
+.organise-label {
+  color: #d9d6cf;
+  opacity: 0.85;
+  padding-top: 0.25rem;
+}
+
+.organise input[type="text"] {
+  width: 100%;
+  padding: 0.25rem 0.6rem;
+  border-radius: 6px;
+  border: 1px solid rgba(242, 241, 238, 0.35);
+  background: rgba(0, 0, 0, 0.35);
+  color: #f2f1ee;
+}
+
+.organise input.short,
+.organise select {
+  width: auto;
+  flex: 0 1 11rem;
+}
+
+.organise select {
+  padding: 0.25rem 0.5rem;
+  border-radius: 6px;
+  border: 1px solid rgba(242, 241, 238, 0.35);
+  background: #26272b;
+  color: #f2f1ee;
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.1rem;
+  padding: 0.05rem 0.2rem 0.05rem 0.6rem;
+  border-radius: 999px;
+  border: 1px solid rgba(242, 241, 238, 0.4);
+  white-space: nowrap;
+}
+
+.chip button {
+  padding: 0 0.35rem;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-size: 1rem;
+  line-height: 1.2;
+}
+
 .viewer-meta {
   display: flex;
   gap: 1.2rem;

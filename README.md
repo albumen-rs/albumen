@@ -60,7 +60,7 @@ codec, not as a promise about your library.
 | 1     | Benchmarks over a permissive photo corpus        | Working: `albumen-bench` over `albumen-corpus` |
 | 2     | Format specification and CLI (`pack`, `unpack`, `verify`, `recover`, `report`, `journal`, `thumbnails`, `index`) | Working end to end |
 | 3     | Fuzzing and test vectors                        | Working: 26 frozen vectors (`spec/test-vectors/`), a fuzz CI job, and the `replay` target (`fuzz/`) |
-| 4     | Desktop app (Tauri + React)                     | In progress: the app imports a folder of photographs into packs, browses the library as a grid, shows each photograph full size, marks favorites and backs the journal up (ADR 0011); tags, captions and albums are next |
+| 4     | Desktop app (Tauri + React)                     | In progress: the app imports a folder of photographs into packs, browses the library as a grid and organises it: favorites, tags, captions, albums, journal backups (ADR 0011) |
 
 What works today, from the command line:
 
@@ -138,7 +138,7 @@ Recovery never presents a file found after the damage as committed, and writes
 nothing that does not decode to its recorded hash. A pack is never repaired in
 place: recovery only reads it.
 
-Not implemented yet: format-aware codecs beyond JPEG, and tags, captions and albums from the desktop app (favorites are there).
+Not implemented yet: format-aware codecs beyond JPEG, and installing the desktop app (it runs from source).
 No GPS coordinates are read: they are your location history.
 
 **Durability caveat:** on some volumes, typically exFAT and FAT USB drives

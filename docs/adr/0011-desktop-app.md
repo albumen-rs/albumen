@@ -195,6 +195,24 @@ Three things stand between that and a window:
 - **A change's notices replace the gallery's journal line** until the
   next load: a reduced-durability volume or a saved torn tail is shown
   above the grid, not in a log.
+- **Tags, captions and albums are one panel in the photo view** (the O
+  key or an Organise button). The caption saves when the field is left;
+  a tag is typed and added with Enter, taken off with the cross on its
+  chip; an album is made from the panel and the photograph goes into it
+  at once. **The albums sheet** (Albums… in the toolbar) makes, renames
+  and deletes albums. Text is trimmed in Rust, so `" sea "` is the tag
+  `sea`, and empty text is refused before anything is written.
+- **Every change re-reads the gallery before the window updates**, so
+  what is shown is always what the journal holds; a tag that collides
+  with itself adds nothing, and a deleted album's filter falls back to
+  all photographs. The cost is a short wait after each change (seconds
+  in a debug build over a 545-photograph library; the release build is
+  faster). Album IDs come from the journal's rule (highest living + 1).
+- **The grid narrows by tag and by album** with two selects next to the
+  search, which combine with it and with the Favorites filter. A
+  photograph shown twice (two entries to one original) is starred,
+  tagged and captioned once — the journal names the original, not the
+  entry.
 - **An import does not store a file the library already holds.** Before
   ingesting, the index is brought up to date for the packs listed
   already, every file found is hashed, and one whose hash the index
@@ -208,8 +226,8 @@ Three things stand between that and a window:
 
 1. Import, browse and organise were planned for the first version, with
    verify, unpack and recover staying on the command line for now. Import
-   and browse are built, and so is the first part of organise:
-   favorites, and backing the journal up. Tags, captions and albums
-   over the journal are next.
+   and browse are built, and organise is built: favorites, backing the
+   journal up, tags, captions and albums. An album cannot be reordered
+   (the journal holds a set of members) and has no cover photograph.
 2. Installers, signing and updates (decision 12).
 3. An icon: the app still carries the Tauri template's.
