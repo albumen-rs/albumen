@@ -5,7 +5,8 @@ everything else as rebuildable. This document describes the crates and the
 flow of data through them. Status: pre-alpha; the CLI works end to end and
 the desktop app has a design (ADR 0011) and browses a library: a grid of
 thumbnails, each photograph full size. It imports photographs from a
-folder into new packs and cannot yet organise them.
+folder into new packs, marks favorites and copies the journal as a
+backup. Tags, captions and albums are not in it yet.
 
 ```
              original files

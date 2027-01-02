@@ -1,20 +1,25 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   addSource,
+  backupJournal,
   cancelRunning,
   importPhotographs,
   overview,
   photos as fetchPhotos,
+  pickFolder,
   pickPackOrFolder,
   refresh,
+  setFavorite,
   type Imported,
   type Overview,
   type Photo,
   type Step,
 } from "./lib/bridge";
 import {
+  backupLabel,
   byMonth,
   byName,
+  favoritesOnly,
   fileName,
   refreshLabel,
   search,
@@ -44,6 +49,7 @@ export default function App() {
   const [openAt, setOpenAt] = useState<number | null>(null);
   const [details, setDetails] = useState(false);
   const [journalWarning, setJournalWarning] = useState<string | null>(null);
+  const [favorites, setFavorites] = useState(false);
 
   const load = useCallback(async () => {
     setError(null);
@@ -105,7 +111,45 @@ export default function App() {
     }
   }
 
-  const shown = useMemo(() => (all === null ? [] : search(all, query)), [all, query]);
+  async function toggleFavorite(photo: Photo) {
+    const set = !photo.favorite;
+    // The star answers at once; a failure puts it back.
+    const mark = (value: boolean) => (held: Photo[] | null) =>
+      held === null ? held : held.map((p) => (p.hash === photo.hash ? { ...p, favorite: value } : p));
+    setAll(mark(set));
+    try {
+      const done = await setFavorite(photo.hash, set);
+      const warnings = done.warnings.join(" ");
+      setJournalWarning(warnings === "" ? null : warnings);
+      // The first change makes the journal, which the footer says.
+      setView(await overview(null));
+    } catch (err) {
+      setAll(mark(!set));
+      setError(String(err));
+    }
+  }
+
+  async function backup() {
+    setError(null);
+    try {
+      const picked = await pickFolder("Choose where to save a copy of the journal");
+      if (picked === null) return;
+      setNotice(backupLabel(await backupJournal(picked)));
+    } catch (err) {
+      setError(String(err));
+    }
+  }
+
+  const found = useMemo(() => (all === null ? [] : search(all, query)), [all, query]);
+  const shown = useMemo(() => (favorites ? favoritesOnly(found) : found), [found, favorites]);
+  // A photograph that stops matching (a search typed, a favorite taken off
+  // in the favorites view) must not leave the viewer past the end.
+  useEffect(() => {
+    if (openAt !== null && openAt >= shown.length) {
+      setOpenAt(shown.length === 0 ? null : shown.length - 1);
+    }
+  }, [openAt, shown.length]);
+
   const sections = useMemo(() => byMonth(shown), [shown]);
 
   const close = useCallback(() => setOpenAt(null), []);
@@ -139,6 +183,16 @@ export default function App() {
             onChange={(event) => setQuery(event.target.value)}
             aria-label="Search by file name"
           />
+        )}
+        {all !== null && all.some((photo) => photo.favorite) && (
+          <button
+            type="button"
+            className={favorites ? "" : "ghost"}
+            aria-pressed={favorites}
+            onClick={() => setFavorites(!favorites)}
+          >
+            Favorites
+          </button>
         )}
         <div className="spacer" />
         <button type="button" className="primary" onClick={() => setSheet({ kind: "choose" })} disabled={running}>
@@ -255,8 +309,17 @@ export default function App() {
 
         {all !== null && all.length > 0 && shown.length === 0 && (
           <div className="empty">
-            <h1>Nothing matches “{query}”</h1>
-            <p>No file name holds that text.</p>
+            {favorites ? (
+              <>
+                <h1>No favorite to show</h1>
+                <p>No favorite has a file name holding that text.</p>
+              </>
+            ) : (
+              <>
+                <h1>Nothing matches “{query}”</h1>
+                <p>No file name holds that text.</p>
+              </>
+            )}
           </div>
         )}
 
@@ -266,7 +329,7 @@ export default function App() {
               <span>
                 {shown.length === all?.length
                   ? `${shown.length} photographs`
-                  : `${shown.length} of ${all?.length} photographs`}
+                  : `${shown.length} of ${all?.length} photographs${favorites ? ", favorites only" : ""}`}
               </span>
               {needsBuild && !running && (
                 <span className="warn">Some packs changed since the last index. </span>
@@ -285,13 +348,32 @@ export default function App() {
           <strong>Journal</strong> {view.journal}
           <span className="warn">
             {" "}
-            holds your albums, favorites, tags and captions; it cannot be rebuilt: back it up
+            holds your albums, favorites, tags and captions; it cannot be rebuilt{" "}
+            <button
+              type="button"
+              className="ghost small"
+              disabled={!view.journal_exists || running}
+              title={
+                view.journal_exists
+                  ? "Saves a copy of the journal in a folder you choose"
+                  : "There is no journal until your first favorite, tag, caption or album"
+              }
+              onClick={() => void backup()}
+            >
+              Back up…
+            </button>
           </span>
         </div>
       </footer>
 
       {openAt !== null && openAt >= 0 && (
-        <PhotoView photos={shown} at={openAt} onClose={close} onMove={setOpenAt} />
+        <PhotoView
+          photos={shown}
+          at={openAt}
+          onClose={close}
+          onMove={setOpenAt}
+          onToggleFavorite={(photo) => void toggleFavorite(photo)}
+        />
       )}
 
       {sheet !== null && !running && (

@@ -17,11 +17,17 @@ use crate::{gallery, sources};
 /// colliding.
 #[must_use]
 pub fn pack_name(seconds: u64) -> String {
+    stamp_name("albumen", seconds)
+}
+
+/// `<prefix>-<UTC date and time>.mva`, the moment to the second.
+#[must_use]
+pub fn stamp_name(prefix: &str, seconds: u64) -> String {
     let days = i64::try_from(seconds / 86_400).unwrap_or(i64::from(i32::MAX));
     let clock = seconds % 86_400;
     let (year, month, day) = civil_from_days(days);
     format!(
-        "albumen-{year:04}-{month:02}-{day:02}T{:02}-{:02}-{:02}Z.mva",
+        "{prefix}-{year:04}-{month:02}-{day:02}T{:02}-{:02}-{:02}Z.mva",
         clock / 3600,
         (clock % 3600) / 60,
         clock % 60
@@ -222,7 +228,7 @@ fn canonical(path: &Path, what: &str) -> Result<PathBuf, String> {
 }
 
 /// Seconds since the epoch. The clock before 1970 reads as 1970.
-fn now() -> u64 {
+pub(crate) fn now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|since| since.as_secs())

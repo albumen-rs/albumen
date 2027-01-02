@@ -111,9 +111,33 @@ export function cancelRunning(): Promise<boolean> {
   return invoke<boolean>("cancel_running");
 }
 
+/** Copies the journal into a folder, as a backup: the one file Albumen
+ *  cannot rebuild, in a second place. */
+export function backupJournal(to: string): Promise<Backup> {
+  return invoke<Backup>("backup_journal", { library: null, to });
+}
+
+/** What one change to the journal did, and what must be shown for it. */
+export interface Changed {
+  favorite: boolean;
+  warnings: string[];
+}
+
+/** Marks, or unmarks, an original as a favorite, in the journal. The
+ *  journal is made when there is none yet. */
+export function setFavorite(hash: string, set: boolean): Promise<Changed> {
+  return invoke<Changed>("set_favorite", { library: null, hash, set });
+}
+
 /** Lets the user pick a folder; null if they cancel. */
 export function pickFolder(title: string): Promise<string | null> {
   return open({ multiple: false, directory: true, title });
+}
+
+/** A copy of the journal that was made. */
+export interface Backup {
+  path: string;
+  bytes: number;
 }
 
 /** A pack an import wrote to. */

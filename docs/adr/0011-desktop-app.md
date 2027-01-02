@@ -179,14 +179,30 @@ Three things stand between that and a window:
   they exist.
 - **Names keep the folder they came from.** Ingest stores each file
   under its path relative to the photographs folder's *parent*, so a
-  file `holiday/a.jpg` is shown under that name, not `a.jpg`.
+   relative to the photographs folder's *parent*, so a
+   file `holiday/a.jpg` is shown under that name, not `a.jpg`.
+- **A favorite is one commit, made from the photo view.** A star button
+  there (or the F key) marks or unmarks the photograph; the grid's star
+  is display only, since a tile is one button that opens the photograph.
+  Every entry that shares the original's hash is marked with it. A
+  **Favorites** filter appears in the toolbar once there is one.
+- **"Back up…" copies the journal** (decision 9) into a folder the user
+  chooses, as `journal-<UTC date and time>.mva`, never overwriting,
+  flushed like the command line's `copy_journal`. It asks for a folder
+  with the open dialog rather than a save dialog, so no permission
+  beyond `dialog:allow-open` is needed. It is disabled until a journal
+  exists, since there is nothing to copy before the first change.
+- **A change's notices replace the gallery's journal line** until the
+  next load: a reduced-durability volume or a saved torn tail is shown
+  above the grid, not in a log.
 
 ## Still open
 
 1. Import, browse and organise were planned for the first version, with
    verify, unpack and recover staying on the command line for now. Import
-   and browse are built; organise (albums, favorites, tags, captions over
-   the journal) is next. An import does not yet recognise a file the
+   and browse are built, and so is the first part of organise:
+   favorites, and backing the journal up. Tags, captions and albums
+   over the journal are next. An import does not yet recognise a file the
    library already holds in another pack: dedupe is per pack (ADR 0002
    era, PR #9), so importing the same folder twice stores it twice.
 2. Installers, signing and updates (decision 12).
