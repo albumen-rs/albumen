@@ -35,7 +35,7 @@ jobs:
       # so it is built first on every runner. Linux also needs the system
       # webview's development files.
       - name: Install Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: lts/*
           cache: npm
@@ -157,7 +157,7 @@ jobs:
 
       # `cargo deny` cannot see the desktop app's npm tree. ADR 0011 gives
       # it its own allow-list, checked here over the installed packages.
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: lts/*
 
