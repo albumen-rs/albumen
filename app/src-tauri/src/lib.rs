@@ -16,7 +16,7 @@ use albumen_core::library::{INDEX_FILE, JOURNAL_FILE};
 use gallery::{Gallery, Refreshed, SharedThumbCache, Step, ThumbCache};
 use import::Imported;
 use library::Overview;
-use organise::{Backup, Changed};
+use organise::{Applied, Backup, Changed};
 use tauri::ipc::Channel;
 use tauri::State;
 
@@ -176,6 +176,60 @@ fn set_favorite(library: Option<String>, hash: String, set: bool) -> Result<Chan
     organise::set_favorite(&folder(library)?, hash_from_hex(&hash)?, set)
 }
 
+/// One change to the user's work over the journal: a tag, a caption,
+/// an album (SPEC 13). The change is one commit; text is trimmed in Rust.
+#[tauri::command]
+fn journal_change(library: Option<String>, change: ChangeArgs) -> Result<Applied, String> {
+    use organise::Change as C;
+    let folder = folder(library)?;
+    let original = || hash_from_hex(change.hash.as_deref().unwrap_or_default());
+    let text = || change.text.as_deref().unwrap_or("");
+    let name = || change.name.as_deref().unwrap_or("");
+    let album = change.album.unwrap_or(0);
+    let record = match change.kind.as_str() {
+        "tag" => C::Tag {
+            original: original()?,
+            text: text(),
+            set: change.set,
+        },
+        "caption" => C::Caption {
+            original: original()?,
+            text: text(),
+        },
+        "albumNew" => C::AlbumNew { name: name() },
+        "albumRename" => C::AlbumRename {
+            album,
+            name: name(),
+        },
+        "albumDelete" => C::AlbumDelete { album },
+        "member" => C::Member {
+            album,
+            original: original()?,
+            set: change.set,
+        },
+        other => return Err(format!("there is no change named {other}")),
+    };
+    organise::change(&folder, record)
+}
+
+/// What [`journal_change`] is given: the kind by name, and what that kind
+/// takes. What a kind does not use is absent.
+#[derive(serde::Deserialize)]
+struct ChangeArgs {
+    #[serde(rename = "kind")]
+    kind: String,
+    #[serde(default)]
+    hash: Option<String>,
+    #[serde(default)]
+    text: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    album: Option<u64>,
+    #[serde(default)]
+    set: bool,
+}
+
 /// Copies the journal into a folder the user chose, as a backup (ADR 0011,
 /// decision 9).
 #[tauri::command]
@@ -206,6 +260,7 @@ pub fn run() {
             import_photographs,
             set_favorite,
             backup_journal,
+            journal_change,
             cancel_running
         ])
         .run(tauri::generate_context!())

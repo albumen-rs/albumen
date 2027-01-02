@@ -44,6 +44,15 @@ export interface Photo {
   width: number | null;
   height: number | null;
   favorite: boolean;
+  tags: string[];
+  caption: string | null;
+  albums: number[];
+}
+
+/** An album, as the journal holds it. */
+export interface AlbumLine {
+  id: number;
+  name: string;
 }
 
 /** One step of an import or a refresh, as Rust reports it. */
@@ -80,6 +89,8 @@ export function addSource(path: string, library: string | null): Promise<Overvie
  *  the journal could not be read. */
 export interface Gallery {
   photos: Photo[];
+  albums: AlbumLine[];
+  tags: string[];
   warning: string | null;
 }
 
@@ -132,6 +143,29 @@ export function setFavorite(hash: string, set: boolean): Promise<Changed> {
 /** Lets the user pick a folder; null if they cancel. */
 export function pickFolder(title: string): Promise<string | null> {
   return open({ multiple: false, directory: true, title });
+}
+
+/** One change to the journal. The kind is `tag`, `caption`,
+ *  `albumNew`, `albumRename`, `albumDelete` or `member`; each takes what
+ *  its name says, and nothing else. */
+export interface ChangeArgs {
+  kind: "tag" | "caption" | "albumNew" | "albumRename" | "albumDelete" | "member";
+  hash?: string;
+  text?: string;
+  name?: string;
+  album?: number;
+  set?: boolean;
+}
+
+/** What a change did. */
+export interface Applied {
+  album: number | null;
+  warnings: string[];
+}
+
+/** Applies one change to the journal, in one commit. */
+export function journalChange(change: ChangeArgs): Promise<Applied> {
+  return invoke<Applied>("journal_change", { library: null, change });
 }
 
 /** A copy of the journal that was made. */

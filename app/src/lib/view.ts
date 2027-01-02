@@ -1,6 +1,15 @@
 // Pure functions over what Rust answered. Nothing here touches the window,
 // so everything here is tested without one.
-import type { Backup, Imported, Overview, PackLine, Photo, Refreshed, Step } from "./bridge";
+import type {
+  AlbumLine,
+  Backup,
+  Imported,
+  Overview,
+  PackLine,
+  Photo,
+  Refreshed,
+  Step,
+} from "./bridge";
 
 /** The file name of a path, for a table row. */
 export function fileName(path: string): string {
@@ -215,6 +224,25 @@ export function canImport(photographs: string | null, destination: string | null
 /** Only the favorites. */
 export function favoritesOnly(photos: Photo[]): Photo[] {
   return photos.filter((photo) => photo.favorite);
+}
+
+/** What the grid is narrowed to, besides a search and favorites. */
+export type Group = { type: "all" } | { type: "tag"; tag: string } | { type: "album"; id: number };
+
+/** The photographs in a group. */
+export function inGroup(photos: Photo[], group: Group): Photo[] {
+  if (group.type === "tag") return photos.filter((photo) => photo.tags.includes(group.tag));
+  if (group.type === "album") return photos.filter((photo) => photo.albums.includes(group.id));
+  return photos;
+}
+
+/** The group's name in the count above the grid. */
+export function groupLabel(group: Group, albums: AlbumLine[]): string | null {
+  if (group.type === "tag") return `tagged “${group.tag}”`;
+  if (group.type === "album") {
+    return `in “${albums.find((album) => album.id === group.id)?.name ?? "a deleted album"}”`;
+  }
+  return null;
 }
 
 /** What to say after the journal was copied. */

@@ -8,8 +8,12 @@ import {
   photos as fetchPhotos,
   pickFolder,
   pickPackOrFolder,
+  journalChange,
   refresh,
   setFavorite,
+  type AlbumLine,
+  type Applied,
+  type ChangeArgs,
   type Imported,
   type Overview,
   type Photo,
@@ -21,13 +25,17 @@ import {
   byName,
   favoritesOnly,
   fileName,
+  groupLabel,
+  inGroup,
   refreshLabel,
   search,
   stateLabel,
   stepText,
   summary,
+  type Group,
 } from "./lib/view";
 import { Grid, PhotoView } from "./components/Gallery";
+import { AlbumsSheet } from "./components/Organise";
 import { ImportSheet } from "./components/ImportSheet";
 import "./App.css";
 
@@ -36,7 +44,7 @@ interface Job {
 }
 
 /** The sheet over the window: an import being set up, or one that ended. */
-type Sheet = { kind: "choose" } | { kind: "result"; done: Imported };
+type Sheet = { kind: "choose" } | { kind: "result"; done: Imported } | { kind: "albums" };
 
 export default function App() {
   const [view, setView] = useState<Overview | null>(null);
@@ -50,6 +58,9 @@ export default function App() {
   const [details, setDetails] = useState(false);
   const [journalWarning, setJournalWarning] = useState<string | null>(null);
   const [favorites, setFavorites] = useState(false);
+  const [group, setGroup] = useState<Group>({ type: "all" });
+  const [albums, setAlbums] = useState<AlbumLine[]>([]);
+  const [tags, setTags] = useState<string[]>([]);
 
   const load = useCallback(async () => {
     setError(null);
@@ -111,6 +122,28 @@ export default function App() {
     }
   }
 
+  /** One change to the journal; the grid is read again afterwards, so it
+   *  always shows what the journal holds. Null when it was refused. */
+  async function apply(change: ChangeArgs): Promise<Applied | null> {
+    setError(null);
+    try {
+      const done = await journalChange(change);
+      const warnings = done.warnings.join(" ");
+      setJournalWarning(warnings === "" ? null : warnings);
+      const gallery = await fetchPhotos();
+      setAll(gallery.photos);
+      setAlbums(gallery.albums);
+      setTags(gallery.tags);
+      setJournalWarning(gallery.warning);
+      // The first change makes the journal, which the footer says.
+      setView(await overview(null));
+      return done;
+    } catch (err) {
+      setError(String(err));
+      return null;
+    }
+  }
+
   async function toggleFavorite(photo: Photo) {
     const set = !photo.favorite;
     // The star answers at once; a failure puts it back.
@@ -141,7 +174,13 @@ export default function App() {
   }
 
   const found = useMemo(() => (all === null ? [] : search(all, query)), [all, query]);
-  const shown = useMemo(() => (favorites ? favoritesOnly(found) : found), [found, favorites]);
+  const grouped = useMemo(() => inGroup(found, group), [found, group]);
+  const shown = useMemo(() => (favorites ? favoritesOnly(grouped) : grouped), [grouped, favorites]);
+  // The names of what narrows the grid, for the count above it.
+  const narrowing = [groupLabel(group, albums), favorites ? "favorites only" : null]
+    .filter((text) => text !== null)
+    .map((text) => `, ${text}`)
+    .join("");
   // A photograph that stops matching (a search typed, a favorite taken off
   // in the favorites view) must not leave the viewer past the end.
   useEffect(() => {
@@ -184,6 +223,45 @@ export default function App() {
             aria-label="Search by file name"
           />
         )}
+        {tags.length > 0 && (
+          <select
+            className="pick"
+            aria-label="Tag"
+            value={group.type === "tag" ? group.tag : ""}
+            onChange={(event) =>
+              setGroup(event.target.value === "" ? { type: "all" } : { type: "tag", tag: event.target.value })
+            }
+          >
+            <option value="">All tags</option>
+            {tags.map((tag) => (
+              <option key={tag} value={tag}>
+                {tag}
+              </option>
+            ))}
+          </select>
+        )}
+        {albums.length > 0 && (
+          <select
+            className="pick"
+            aria-label="Album"
+            value={group.type === "album" ? group.id : ""}
+            onChange={(event) =>
+              setGroup(
+                event.target.value === "" ? { type: "all" } : { type: "album", id: Number(event.target.value) },
+              )
+            }
+          >
+            <option value="">All albums</option>
+            {albums.map((album) => (
+              <option key={album.id} value={album.id}>
+                {album.name}
+              </option>
+            ))}
+          </select>
+        )}
+        <button type="button" className="ghost" onClick={() => setSheet({ kind: "albums" })} disabled={running}>
+          Albums…
+        </button>
         {all !== null && all.some((photo) => photo.favorite) && (
           <button
             type="button"
@@ -309,10 +387,10 @@ export default function App() {
 
         {all !== null && all.length > 0 && shown.length === 0 && (
           <div className="empty">
-            {favorites ? (
+            {favorites || group.type !== "all" ? (
               <>
-                <h1>No favorite to show</h1>
-                <p>No favorite has a file name holding that text.</p>
+                <h1>Nothing to show here</h1>
+                <p>Nothing in this selection has a file name holding that text.</p>
               </>
             ) : (
               <>
@@ -329,7 +407,7 @@ export default function App() {
               <span>
                 {shown.length === all?.length
                   ? `${shown.length} photographs`
-                  : `${shown.length} of ${all?.length} photographs${favorites ? ", favorites only" : ""}`}
+                  : `${shown.length} of ${all?.length} photographs${narrowing}`}
               </span>
               {needsBuild && !running && (
                 <span className="warn">Some packs changed since the last index. </span>
@@ -373,10 +451,28 @@ export default function App() {
           onClose={close}
           onMove={setOpenAt}
           onToggleFavorite={(photo) => void toggleFavorite(photo)}
+          albums={albums}
+          onChange={apply}
         />
       )}
 
-      {sheet !== null && !running && (
+      {sheet?.kind === "albums" && !running && (
+        <div className="sheet-back">
+          <AlbumsSheet
+            albums={albums}
+            onClose={() => setSheet(null)}
+            onChange={async (change) => {
+              const done = await apply(change);
+              if (done !== null && change.kind === "albumDelete" && group.type === "album") {
+                setGroup({ type: "all" });
+              }
+              return done;
+            }}
+          />
+        </div>
+      )}
+
+      {sheet !== null && sheet.kind !== "albums" && !running && (
         <ImportSheet
           state={sheet}
           onClose={closeSheet}

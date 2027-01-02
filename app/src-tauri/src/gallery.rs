@@ -38,6 +38,21 @@ pub struct Photo {
     pub height: Option<u32>,
     /// Whether the journal marks it a favorite.
     pub favorite: bool,
+    /// Its tags, in the journal's order (alphabetical).
+    pub tags: Vec<String>,
+    /// Its caption, if it has one.
+    pub caption: Option<String>,
+    /// The albums it is in, by ID.
+    pub albums: Vec<u64>,
+}
+
+/// An album as the window lists it.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+pub struct AlbumLine {
+    /// The album's ID in the journal.
+    pub id: u64,
+    /// Its name.
+    pub name: String,
 }
 
 /// The gallery, and anything wrong with where it reads from.
@@ -45,6 +60,10 @@ pub struct Photo {
 pub struct Gallery {
     /// Every photograph, in the grid's order.
     pub photos: Vec<Photo>,
+    /// The albums, by name.
+    pub albums: Vec<AlbumLine>,
+    /// Every tag in use, once, in order.
+    pub tags: Vec<String>,
     /// Set when the journal could not be read: the grid then shows no
     /// favorites, which is a warning, not a reason to hide the photographs.
     pub warning: Option<String>,
@@ -96,11 +115,47 @@ pub fn photos(index_path: &Path, journal_path: &Path) -> Result<Gallery, String>
             width: metadata.as_ref().and_then(|meta| meta.width),
             height: metadata.as_ref().and_then(|meta| meta.height),
             favorite: state.favorites.contains(&entry.hash),
+            tags: state
+                .tags
+                .get(&entry.hash)
+                .map_or_else(Vec::new, |tags| tags.iter().cloned().collect()),
+            caption: state.captions.get(&entry.hash).cloned(),
+            albums: albums_of(&state, &entry.hash),
         });
     }
     sort(&mut photos);
     gallery.photos = photos;
+    let mut albums: Vec<AlbumLine> = state
+        .albums
+        .iter()
+        .map(|(id, name)| AlbumLine {
+            id: *id,
+            name: name.clone(),
+        })
+        .collect();
+    albums.sort();
+    gallery.albums = albums;
+    gallery.tags = state
+        .tags
+        .values()
+        .flatten()
+        .cloned()
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
     Ok(gallery)
+}
+
+/// The albums an original is in, by ID.
+fn albums_of(state: &UserState, original: &[u8; 32]) -> Vec<u64> {
+    let mut albums: Vec<u64> = state
+        .members
+        .iter()
+        .filter(|(_, members)| members.contains(original))
+        .map(|(id, _)| *id)
+        .collect();
+    albums.sort_unstable();
+    albums
 }
 
 /// The gallery's order, in place: dated oldest first, then undated by
@@ -513,6 +568,9 @@ mod tests {
             width: None,
             height: None,
             favorite: false,
+            tags: Vec::new(),
+            caption: None,
+            albums: Vec::new(),
         }
     }
 

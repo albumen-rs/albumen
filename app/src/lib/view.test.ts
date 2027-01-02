@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
-import type { Imported, Overview, PackLine } from "./bridge";
+import type { AlbumLine, Imported, Overview, PackLine, Photo } from "./bridge";
 import {
   backupLabel,
   byName,
   cachesLine,
+  groupLabel,
+  inGroup,
   favoritesOnly,
   canImport,
   fileName,
@@ -78,7 +80,7 @@ describe("byName", () => {
   });
 });
 
-import type { Photo, Refreshed, Step } from "./bridge";
+import type { Refreshed, Step } from "./bridge";
 import { byMonth, dateLabel, mime, monthTitle, refreshLabel, search, sizeLabel, stepText } from "./view";
 
 const photo = (name: string, takenAt: string | null, pack = "/p/a.mva"): Photo => ({
@@ -91,6 +93,9 @@ const photo = (name: string, takenAt: string | null, pack = "/p/a.mva"): Photo =
   width: null,
   height: null,
   favorite: false,
+  tags: [],
+  caption: null,
+  albums: [],
 });
 
 describe("search", () => {
@@ -276,6 +281,9 @@ describe("favorites and backup text", () => {
     width: null,
     height: null,
     favorite,
+    tags: [],
+    caption: null,
+    albums: [],
   });
 
   it("keeps only the favorites, in order", () => {
@@ -288,5 +296,33 @@ describe("favorites and backup text", () => {
     expect(backupLabel({ path: "D:/safe/journal-2000-02-29T00-00-00Z.mva", bytes: 2048 })).toBe(
       "A copy of the journal was saved to D:/safe/journal-2000-02-29T00-00-00Z.mva (2.0 KB). Keep it somewhere other than the library folder.",
     );
+  });
+});
+
+describe("tag and album groups", () => {
+  const tagged = (name: string, tags: string[], albums: number[]): Photo => ({
+    ...photo(name, null),
+    tags,
+    albums,
+  });
+
+  it("narrows to a tag, an album, or nothing at all", () => {
+    const photos = [tagged("a.jpg", ["sea"], [1]), tagged("b.jpg", [], [2]), tagged("c.jpg", ["sea"], [])];
+    expect(inGroup(photos, { type: "all" }).map((p) => p.name)).toEqual(["a.jpg", "b.jpg", "c.jpg"]);
+    expect(inGroup(photos, { type: "tag", tag: "sea" }).map((p) => p.name)).toEqual(["a.jpg", "c.jpg"]);
+    expect(inGroup(photos, { type: "tag", tag: "none" })).toEqual([]);
+    expect(inGroup(photos, { type: "album", id: 2 }).map((p) => p.name)).toEqual(["b.jpg"]);
+    expect(inGroup(photos, { type: "album", id: 9 })).toEqual([]);
+  });
+
+  it("names the group, and says when an album is gone", () => {
+    const albums: AlbumLine[] = [
+      { id: 1, name: "Trips" },
+      { id: 2, name: "Two" },
+    ];
+    expect(groupLabel({ type: "all" }, albums)).toBeNull();
+    expect(groupLabel({ type: "tag", tag: "sea" }, albums)).toBe("tagged “sea”");
+    expect(groupLabel({ type: "album", id: 2 }, albums)).toBe("in “Two”");
+    expect(groupLabel({ type: "album", id: 7 }, albums)).toBe("in “a deleted album”");
   });
 });
