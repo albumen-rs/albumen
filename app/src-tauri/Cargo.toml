@@ -26,6 +26,7 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 albumen-core.workspace = true
 albumen-format.workspace = true
+blake3.workspace = true
 tauri = { version = "2", features = [] }
 # Folder pickers only (ADR 0011). No file is read or written from
 # JavaScript. `xdg-portal` rather than the default GTK 3 backend, so the

@@ -167,6 +167,9 @@ export function packLines(done: Imported): string[] {
 /** The title of an import's result. */
 export function importTitle(done: Imported): string {
   if (done.files_found === 0) return "Nothing to import";
+  if (done.stored === 0 && done.already_held.length === done.files_found) {
+    return "Already in the library";
+  }
   if (done.stored === 0) return "Nothing was stored";
   if (done.cancelled) return "Import stopped";
   return "Import finished";
@@ -180,6 +183,10 @@ export function importSummary(done: Imported): string {
   const of = done.stored === done.files_found ? "" : `, of ${done.files_found} found`;
   const where = done.packs.length === 1 ? "one pack" : `${done.packs.length} packs`;
   let text = `${done.stored} ${done.stored === 1 ? "file" : "files"} stored in ${where}${of}.`;
+  if (done.already_held.length > 0) {
+    const ones = done.already_held.length === 1 ? " file was" : " files were";
+    text += ` ${done.already_held.length}${ones} already in the library and not stored again.`;
+  }
   if (done.cancelled) {
     text += " The rest were not taken. Run Update to show what was stored.";
   }

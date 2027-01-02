@@ -156,6 +156,8 @@ export interface Imported {
   files_found: number;
   stored: number;
   packs: WrittenPack[];
+  /** Files the library already held, with the pack that holds each. */
+  already_held: [string, string][];
   skipped: [string, string][];
   problems: string[];
   warnings: string[];
