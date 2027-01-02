@@ -23,6 +23,7 @@ version = "0.0.1"
 dependencies = [
  "albumen-core",
  "albumen-format",
+ "blake3",
  "serde",
  "serde_json",
  "tauri",

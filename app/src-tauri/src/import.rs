@@ -7,7 +7,9 @@
 
 use std::path::{Path, PathBuf};
 
-use albumen_core::{collect, ingest_observed, IngestOptions, Observe};
+use albumen_core::{
+    collect, ingest_observed, rebuild_index_observed, Index, IngestOptions, Observe,
+};
 use serde::Serialize;
 
 use crate::{gallery, sources};
@@ -84,6 +86,9 @@ pub struct Imported {
     pub packs: Vec<WrittenPack>,
     /// Files that could not be stored: path, and why.
     pub skipped: Vec<(String, String)>,
+    /// Files the library already held in another pack, so were not stored
+    /// again: name, and the pack that holds it.
+    pub already_held: Vec<(String, String)>,
     /// Files and folders that could not even be read.
     pub problems: Vec<String>,
     /// What the specification obliges to be shown (ADR 0011, decision 9):
@@ -142,7 +147,30 @@ pub fn import(
     let mut items = Vec::new();
     collect(&photos, &pack, &mut items, &mut out.problems);
     out.files_found = items.len();
-    if items.is_empty() {
+    // A file the library already holds is not stored twice. The index says
+    // which those are, and it is trusted only once it is brought up to
+    // date for the packs that are listed already.
+    if let Some(index) = held(folder, index_path, report, observer, &mut out)? {
+        let mut fresh = Vec::new();
+        for item in items {
+            let mut file = std::fs::File::open(&item.source)
+                .map_err(|err| format!("cannot read {}: {err}", item.source.display()))?;
+            let mut hasher = blake3::Hasher::new();
+            hasher
+                .update_reader(&mut file)
+                .map_err(|err| format!("{}: {err}", item.source.display()))?;
+            let digest: [u8; 32] = *hasher.finalize().as_bytes();
+            match index.lookup(&digest).map_err(|err| err.to_string())? {
+                Some(entry) => out.already_held.push((
+                    item.stored_as.to_string_lossy().into_owned(),
+                    entry.pack.to_string_lossy().into_owned(),
+                )),
+                None => fresh.push(item),
+            }
+        }
+        items = fresh;
+    }
+    if out.cancelled || items.is_empty() {
         return Ok(out);
     }
 
@@ -219,6 +247,43 @@ pub fn import(
         Err(err) => out.refresh_problem = Some(err),
     }
     Ok(out)
+}
+
+/// The library's index brought up to date for the packs already listed,
+/// when there are any. `None` when the library holds no pack yet. A stop
+/// during it is reported in `out` and leaves nothing to import under.
+///
+/// # Errors
+///
+/// A message when the index cannot be rebuilt.
+fn held(
+    folder: &Path,
+    index_path: &Path,
+    report: &dyn Fn(gallery::Step),
+    observer: &mut dyn Observe,
+    out: &mut Imported,
+) -> Result<Option<Index>, String> {
+    let packs = gallery::packs_of(folder)?;
+    if packs.is_empty() {
+        return Ok(None);
+    }
+    let rebuilt = rebuild_index_observed(index_path, &packs, &mut |progress| {
+        report(gallery::Step::from_progress("index", &progress));
+        observer.tick(progress)
+    })
+    .map_err(|err| err.to_string())?;
+    out.cancelled = rebuilt.cancelled;
+    if out.cancelled || rebuilt.skipped.len() == packs.len() {
+        return Ok(None);
+    }
+    let Some(index) = Index::open_existing(index_path).map_err(|err| err.to_string())? else {
+        return Ok(None);
+    };
+    Ok(if index.is_empty().map_err(|err| err.to_string())? {
+        None
+    } else {
+        Some(index)
+    })
 }
 
 /// The path as the disk spells it, or a message naming it.
@@ -494,5 +559,57 @@ mod tests {
         );
         assert_eq!(sources::parse("").len(), 0);
         let _ = Line::Blank;
+    }
+
+    #[test]
+    fn a_file_the_library_already_holds_is_not_stored_twice() {
+        let (dir, photos, packs) = folders("twice");
+        let first = import(&dir.0, &index(&dir), &photos, &packs, &|_| {}, &mut |_| {
+            true
+        })
+        .expect("the first import");
+        assert_eq!((first.stored, first.already_held.len()), (3, 0));
+        let pack_count = std::fs::read_dir(&packs).expect("list").count();
+
+        // The same folder again: every file is known, nothing is written.
+        let again = import(&dir.0, &index(&dir), &photos, &packs, &|_| {}, &mut |_| {
+            true
+        })
+        .expect("the second import");
+        assert_eq!((again.files_found, again.stored), (3, 0), "{again:?}");
+        assert_eq!(again.already_held.len(), 3);
+        assert!(
+            again.already_held[0].0.starts_with("holiday")
+                && again.already_held[0].1.ends_with(".mva")
+        );
+        assert!(again.packs.is_empty());
+        assert_eq!(
+            std::fs::read_dir(&packs).expect("list").count(),
+            pack_count,
+            "no new pack"
+        );
+        assert_eq!(sources::read(&dir.0).len(), 1);
+        assert_eq!(
+            gallery::photos(&index(&dir), &dir.0.join("journal.mva"))
+                .expect("the gallery")
+                .photos
+                .len(),
+            3
+        );
+
+        // A new file among them is stored, on its own; the rest are named.
+        // The same picture with one more byte is another file.
+        let mut other = PHOTOS[0].to_vec();
+        other.push(0);
+        std::fs::write(photos.join("new.jpg"), other).expect("write a photo");
+        let mixed = import(&dir.0, &index(&dir), &photos, &packs, &|_| {}, &mut |_| {
+            true
+        })
+        .expect("a third import");
+        assert_eq!(
+            (mixed.files_found, mixed.stored, mixed.already_held.len()),
+            (4, 1, 3)
+        );
+        assert_eq!(mixed.packs.len(), 1, "a second pack holds the one new file");
     }
 }

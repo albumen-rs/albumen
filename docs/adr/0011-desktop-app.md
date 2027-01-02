@@ -195,6 +195,14 @@ Three things stand between that and a window:
 - **A change's notices replace the gallery's journal line** until the
   next load: a reduced-durability volume or a saved torn tail is shown
   above the grid, not in a log.
+- **An import does not store a file the library already holds.** Before
+  ingesting, the index is brought up to date for the packs listed
+  already, every file found is hashed, and one whose hash the index
+  holds is left out and named in the result with the pack that holds
+  it. Dedupe inside a pack was all the format offered (PR #9); the
+  index is what knows the whole library. The cost is one extra read of
+  each file before the ingest's own. A stop during that first step
+  imports nothing and says so.
 
 ## Still open
 
@@ -202,8 +210,6 @@ Three things stand between that and a window:
    verify, unpack and recover staying on the command line for now. Import
    and browse are built, and so is the first part of organise:
    favorites, and backing the journal up. Tags, captions and albums
-   over the journal are next. An import does not yet recognise a file the
-   library already holds in another pack: dedupe is per pack (ADR 0002
-   era, PR #9), so importing the same folder twice stores it twice.
+   over the journal are next.
 2. Installers, signing and updates (decision 12).
 3. An icon: the app still carries the Tauri template's.

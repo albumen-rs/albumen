@@ -171,6 +171,7 @@ const imported = (over: Partial<Imported>): Imported => ({
   cancelled: false,
   files_found: 3,
   stored: 3,
+  already_held: [],
   packs: [
     {
       path: "D:/packs/albumen-2027-01-01T14-05-00Z.mva",
@@ -215,6 +216,33 @@ describe("import result text", () => {
     expect(
       cachesLine(imported({ refresh_problem: "the disk is full", packs: [] })),
     ).toBe("The photographs were stored, but the index and thumbnails were not made: the disk is full");
+  });
+
+  it("says which files were already in the library", () => {
+    const held = imported({
+      stored: 1,
+      files_found: 3,
+      already_held: [
+        ["holiday/a.jpg", "D:/p/old.mva"],
+        ["b.jpg", "D:/p/old.mva"],
+      ],
+    });
+    expect(importTitle(held)).toBe("Import finished");
+    expect(importSummary(held)).toBe(
+      "1 file stored in one pack, of 3 found. 2 files were already in the library and not stored again.",
+    );
+    const all = imported({
+      stored: 0,
+      already_held: [
+        ["a.jpg", "D:/p/old.mva"],
+        ["b.jpg", "D:/p/old.mva"],
+        ["c.jpg", "D:/p/old.mva"],
+      ],
+    });
+    expect(importTitle(all)).toBe("Already in the library");
+    expect(importSummary(all)).toBe(
+      "0 files stored in one pack, of 3 found. 3 files were already in the library and not stored again.",
+    );
   });
 
   it("does not divide by nothing", () => {

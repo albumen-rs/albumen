@@ -106,6 +106,16 @@ export function ImportResult({ done, onClose }: { done: Imported; onClose: () =>
         </Listed>
       )}
       {caches !== null && <p className={done.refresh_problem === null ? "hint" : "error"}>{caches}</p>}
+      {done.already_held.length > 0 && (
+        <Listed title="Already in the library, not stored again" className="long">
+          {done.already_held.map(([name, pack]) => (
+            <li key={name}>
+              <span title={name}>{name}</span>
+              <em title={pack}>{fileName(pack)}</em>
+            </li>
+          ))}
+        </Listed>
+      )}
       {done.problems.length > 0 && (
         <Listed title="Could not be read" className="long">
           {done.problems.map((line) => (
